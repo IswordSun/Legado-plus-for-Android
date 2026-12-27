@@ -1,0 +1,30 @@
+plugins { id("com.android.application") }
+
+android {
+    namespace = "org.legado.plus"
+    compileSdk = 35
+    sourceSets.getByName("main").java.srcDir(rootProject.file("main"))
+    sourceSets.getByName("main").jniLibs.srcDir(rootProject.file(".build/parser/jniLibs"))
+    packaging.jniLibs {
+        useLegacyPackaging = true
+        keepDebugSymbols += "**/libplus*.so"
+    }
+    defaultConfig {
+        applicationId = "org.legado.plus"
+        minSdk = 26
+        targetSdk = 35
+        versionCode = 1
+        versionName = "0.1-dev"
+    }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+}
+dependencies { implementation(project(":assistant")) }
+
+val buildParser by tasks.registering(Exec::class) {
+    workingDir = rootProject.projectDir
+    commandLine("bash", "parser/build.sh", providers.gradleProperty("plusAbi").orElse("arm64-v8a").get())
+}
+tasks.named("preBuild").configure { dependsOn(buildParser) }

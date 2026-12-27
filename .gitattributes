@@ -1,0 +1,3 @@
+# Preserve patch context and shell line endings across platforms.
+parser/shared/engine/*.patch text eol=lf -whitespace
+*.sh text eol=lf

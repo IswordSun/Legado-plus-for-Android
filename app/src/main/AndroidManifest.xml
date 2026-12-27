@@ -1,0 +1,16 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application android:extractNativeLibs="true" android:name="org.legado.plus.PlusApp" android:label="开源阅读plus"
+        android:theme="@style/PlusTheme" android:icon="@mipmap/plus_launcher" android:roundIcon="@mipmap/plus_launcher"
+        android:allowBackup="false" android:usesCleartextTraffic="true"
+        android:enableOnBackInvokedCallback="false">
+        <activity android:name="org.legado.plus.HomeActivity" android:exported="true"
+            android:launchMode="singleTop">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity>
+        <activity android:name="org.legado.plus.BookActivity" android:exported="false"/>
+        <activity android:name="org.legado.plus.CloudActivity" android:exported="false"/>
+    </application>
+</manifest>

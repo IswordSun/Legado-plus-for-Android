@@ -1,0 +1,11 @@
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="rectangle">
+            <size android:width="30dp" android:height="30dp"/>
+            <solid android:color="#115646"/>
+            <corners android:radius="7dp"/>
+        </shape>
+    </item>
+    <item android:width="22dp" android:height="22dp" android:gravity="center"
+        android:drawable="@drawable/plus_book"/>
+</layer-list>
