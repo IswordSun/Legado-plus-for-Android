@@ -326,7 +326,7 @@ final class OnlineSearch {
         tile.setClipToOutline(true);
         tile.setElevation(p.dp(1));
         tile.setLayoutParams(new LinearLayout.LayoutParams(p.dp(width),p.dp(width*1.44f)));
-        tile.addView(new Art(p,-1,row.optString("name")),new FrameLayout.LayoutParams(-1,-1));
+        tile.addView(new Art(p,row.optString("name")),new FrameLayout.LayoutParams(-1,-1));
         if(!row.optString("coverUrl").isEmpty())
             CloudCovers.layer(p,tile,image->OnlineCovers.bind(image,row));
         return tile;

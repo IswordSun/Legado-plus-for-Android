@@ -13,15 +13,18 @@ android {
         applicationId = "org.legado.plus"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "0.1.1"
+        versionCode = 4
+        versionName = "0.1.2"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
 }
-dependencies { implementation(project(":assistant")) }
+dependencies {
+    implementation(project(":assistant"))
+    implementation("com.google.zxing:core:3.5.3")
+}
 
 val buildParser by tasks.registering(Exec::class) {
     workingDir = rootProject.projectDir

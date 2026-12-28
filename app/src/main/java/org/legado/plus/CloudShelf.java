@@ -63,7 +63,7 @@ final class CloudShelf {
                 if(collapse) projected.put(url,row);
                 if(!seen.contains(url) && !p.getBoolean("hidden:"+id(url),false)) {
                     Book cloud=Books.cloud(url,row.getString(1),row.getString(2),row.getLong(3));
-                    cloud.cloudState=row.optInt(4,0);
+                    cloud.cloudState=!a.library && row.optInt(4,0)==3?0:row.optInt(4,0);
                     books.add(cloud);
                 }
             }
@@ -75,7 +75,7 @@ final class CloudShelf {
             JSONArray row=projected.get(b.id);
             b.displayOpened=Math.max(b.lastOpened,row==null?0:row.optLong(3,0));
             // Local progress takes precedence unless the position needs resolving.
-            if(row!=null && row.optInt(4,0)==3) b.cloudState=3;
+            if(a.library && row!=null && row.optInt(4,0)==3) b.cloudState=3;
         }
         SourceSwitch.project(p,books,rank);
         // Keep the most recent rank of all the visible editions.
@@ -207,10 +207,17 @@ final class CloudShelf {
             String value=journal.getString("dirty:"+id,null);
             if(value==null || journal.getBoolean("hidden:"+id,false)) continue;
             JSONObject change=new JSONObject(value);
+            // A choice queued by older clients has no account or reader snapshot.
+            // Never replay it as a new edit. Re-project the server's candidates.
+            if(change.has("choice")) {
+                synchronized(Sync.class) {
+                    if(value.equals(journal.getString("dirty:"+id,null))) journal.edit().remove("dirty:"+id).apply();
+                }
+                continue;
+            }
             JSONObject a;
             try {
-                a=change.has("choice") ? change.getJSONObject("choice") :
-                    store.anchor(b,b.online==null ? change.getInt("chapter") : b.online.index(change.getString("chapterUrl")),
+                a=store.anchor(b,b.online==null ? change.getInt("chapter") : b.online.index(change.getString("chapterUrl")),
                         change.getInt("offset"),change.getBoolean("finished"));
             } catch(Online.Problem damaged) {
                 // The local catalogue is unreadable. Leave this edit in the
@@ -224,13 +231,60 @@ final class CloudShelf {
             pending.put(id,a);
         }
     }
-    private boolean merge(JSONObject library) throws Exception {
+    private static JSONObject records(JSONObject library) throws JSONException {
         if(library.length()!=2 || !Integer.valueOf(1).equals(library.get("version"))) throw new JSONException("version");
         JSONObject records=library.getJSONObject("books");
         for(Iterator<String> it=records.keys();it.hasNext();) {
             String id=it.next();
             validate(id,records.getJSONObject(id));
         }
+        return records;
+    }
+
+    // Only this book's positions participate. Never create a missing record or
+    // upload unrelated offline edits when confirming a selection.
+    void choose(ProgressChoice draft,String revision) throws Exception {
+        draft.check(context);
+        JSONObject edits=dav.read("shelf_edits_v1");
+        if(edits!=null && edits.has(draft.id)) {
+            JSONObject edit=edits.getJSONObject(draft.id);
+            if(edit.getBoolean("value") && edit.getLong("revision")>=journal.getLong("edit:"+draft.id,0))
+                throw new Dav.Problem("这本书已从云端书架移出，请重新同步");
+        }
+        JSONObject records=dav.sync("library_v1",EMPTY,library->{
+            JSONObject row=records(library).optJSONObject(draft.id);
+            draft.check(context);
+            // Dav calls this again after a failed conditional PUT.
+            if(row==null || !draft.matches(row.getJSONObject("positions"))) return false;
+            JSONObject positions=row.getJSONObject("positions");
+            row.put("positions",new JSONObject().put(revision,positions.getJSONObject(revision)));
+            return true;
+        }).getJSONObject("books");
+        JSONObject row=records.optJSONObject(draft.id);
+        if(row==null) throw new Dav.Problem("云端找不到这本书，请重新同步书架");
+        JSONObject positions=row.getJSONObject("positions");
+        boolean kept=positions.length()==1 && positions.has(revision);
+        draft.check(context);
+        // Preserve every other row, its order and the featured book. There
+        // is no second DAV write or dependency on annotations or originals.
+        JSONArray shelf=new JSONArray(journal.getString("shelf","[]"));
+        JSONObject conflicts=ProgressChoice.conflicts(journal);
+        conflicts.remove(draft.id);
+        for(int i=0;i<shelf.length();i++) {
+            JSONArray item=shelf.getJSONArray(i);
+            if(item.getString(0).equals(draft.url)) item.put(4,state(positions));
+        }
+        SharedPreferences.Editor projection=journal.edit().remove("remote:"+draft.id);
+        projectBook(draft.id,draft.url,row,positions,0,!kept,kept,conflicts,projection);
+        projection.putString("shelf",shelf.toString()).putString("conflicts",conflicts.toString()).apply();
+        if(!kept || journal.contains("dirty:"+draft.id)) throw new Dav.Problem(ProgressChoice.STALE);
+        Book book=local.get(draft.id);
+        if(book!=null && book.online==null && !revision.equals(journal.getString("seen:"+draft.id,null)))
+            throw new Dav.Problem("云端选择已保存，本机无法定位，已保留原进度");
+    }
+
+    private boolean merge(JSONObject library) throws Exception {
+        JSONObject records=records(library);
         boolean changed=false;
         for(String id:local.keySet()) {
             if(journal.getBoolean("hidden:"+id,false)) continue;
@@ -262,13 +316,82 @@ final class CloudShelf {
         return changed;
     }
 
+    private static int state(JSONObject pos) throws JSONException {
+        if(pos.length()==0) return 0;
+        if(pos.length()>1) return 3;
+        return pos.getJSONObject(pos.keys().next()).has("finishedChapter")?2:1;
+    }
+
+    private void projectBook(String id,String url,JSONObject record,JSONObject pos,long opened,
+            boolean inactive,boolean chosen,JSONObject conflicts,SharedPreferences.Editor projection) throws Exception {
+        if(url.startsWith("cloud://")) projection.putString("online:"+id,record.toString());
+        if(journal.getBoolean("hidden:"+id,false)) return;
+        Book b=local.get(id);
+        if(pos.length()>1) {
+            conflicts.put(id,new JSONObject().put("name",b==null?record.getString("name"):b.title)
+                    .put("url",url).put("positions",pos));
+            unresolved++;
+        }
+        String single=pos.length()==1 ? pos.keys().next() : null;
+        if(b==null) {
+            if(single!=null && !url.startsWith("cloud://"))
+                projection.putString("remote:"+id,record.toString());
+            return;
+        }
+        boolean move=single!=null && (chosen || !single.equals(journal.getString("seen:"+id,null)));
+        // Leave a peer's new position on an inactive edition unacknowledged
+        // until the reader explicitly opens it, even if its text is cached.
+        if(inactive && move && !chosen && !pending.containsKey(id)) return;
+        int[] where=null;
+        if(move) {
+            try { where=store.locate(b,pos.getJSONObject(single)); }
+            catch(Online.Problem damaged) {
+                if(b.online==null) throw damaged;
+                // Keep the remote row in the projection for a later repair.
+            }
+        }
+        String trail=where==null?null:ResumeTrail.capture(context,account.id,store,b,pos.getJSONObject(single),where);
+        synchronized(Sync.class) {
+            if(!Objects.equals(dirty.get(id),journal.getString("dirty:"+id,null))) return;
+            SharedPreferences.Editor update=journal.edit();
+            if(Sync.active(url)) {
+                // A paused reader still displays its previous page. Acknowledge
+                // only its own successful upload, never an unseen peer edit.
+                if(b.online!=null && pending.containsKey(id))
+                    update.putString("seen:"+id,Wire.revision(pending.get(id))).remove("dirty:"+id).apply();
+                return;
+            }
+            if(where!=null) {
+                if(!store.resume(b,where[0],where[1],where[2],Math.max(b.lastOpened,opened))) return;
+                ResumeTrail.acknowledge(update,id,single,trail);
+            } else if(move) {
+                // A confirmed resolution can point to an uncached chapter.
+                // Release only that exact edit, leaving the position unseen
+                // until the reader has downloaded and displayed the target.
+                if(b.online!=null && pending.containsKey(id) && single.equals(Wire.revision(pending.get(id))))
+                    update.remove("dirty:"+id).apply();
+                if(b.online==null || b.online.loadedIndex(pos.getJSONObject(single).getString("chapter"))<0)
+                    unlocated++;
+                if(b.online!=null && opened>b.lastOpened) store.resume(b,-1,-1,0,opened);
+                return;
+            } else if(opened>b.lastOpened) store.resume(b,-1,-1,0,opened);
+            if(dirty.containsKey(id)) {
+                if(single==null) update.putString("seen:"+id,Wire.revision(pending.get(id)));
+                update.remove("dirty:"+id);
+            }
+            update.apply();
+        }
+    }
+
     private void project(JSONObject records) throws Exception {
         JSONArray shelf=new JSONArray();
         JSONObject conflicts=new JSONObject();
         // Keep search/shelf redraws cheap. Only resolve the full record when opening that book.
         SharedPreferences.Editor projection=journal.edit();
-        for(String key:journal.getAll().keySet())
+        for(String key:journal.getAll().keySet()) {
             if(key.startsWith("online:") && !records.has(key.substring(7))) projection.remove(key);
+            if(key.startsWith("remote:")) projection.remove(key);
+        }
         String latest=null;
         long time=0;
         Set<String> ids=new LinkedHashSet<>(times.keySet());
@@ -287,64 +410,12 @@ final class CloudShelf {
             long opened=times.getOrDefault(id,0L);
             // This fifth field exists only in the phone's local projection.
             // Multiple competing positions must not silently mark a book finished.
-            boolean finished=pos.length()==1 && pos.getJSONObject(pos.keys().next()).has("finishedChapter");
-            int state=pos.length()>1?3:finished?2:pos.length()==1?1:0;
+            int state=state(pos);
             shelf.put(new JSONArray().put(url).put(record.getString("name")).put(record.getString("author"))
                     .put(opened).put(state));
-            if(url.startsWith("cloud://")) projection.putString("online:"+id,record.toString());
-            if(journal.getBoolean("hidden:"+id,false)) continue;
             String selected=selection.visible(url);
-            boolean inactive=!selected.equals(url);
-            if(opened>time) { time=opened; latest=selected; }
-            Book b=local.get(id);
-            if(b==null) continue;
-            if(pos.length()>1) {
-                conflicts.put(id,new JSONObject().put("name",b.title).put("positions",pos));
-                unresolved++;
-            }
-            String single=pos.length()==1 ? pos.keys().next() : null;
-            boolean move=single!=null && !single.equals(journal.getString("seen:"+id,null));
-            // Leave a peer's new position on an inactive edition unacknowledged
-            // until the reader explicitly opens it, even if its text is cached.
-            if(inactive && move && !pending.containsKey(id)) continue;
-            int[] where=null;
-            if(move) {
-                try { where=store.locate(b,pos.getJSONObject(single)); }
-                catch(Online.Problem damaged) {
-                    if(b.online==null) throw damaged;
-                    // Keep the remote row in the projection for a later repair.
-                }
-            }
-            synchronized(Sync.class) {
-                if(!Objects.equals(dirty.get(id),journal.getString("dirty:"+id,null))) continue;
-                SharedPreferences.Editor update=journal.edit();
-                if(Sync.active(url)) {
-                    // A paused reader still displays its previous page. Acknowledge
-                    // only its own successful upload, never an unseen peer edit.
-                    if(b.online!=null && pending.containsKey(id) && !new JSONObject(dirty.get(id)).has("choice"))
-                        update.putString("seen:"+id,Wire.revision(pending.get(id))).remove("dirty:"+id).apply();
-                    continue;
-                }
-                if(where!=null) {
-                    if(!store.resume(b,where[0],where[1],where[2],Math.max(b.lastOpened,opened))) continue;
-                    update.putString("seen:"+id,single);
-                } else if(move) {
-                    // A confirmed resolution can point to an uncached chapter.
-                    // Release only that exact edit, leaving the position unseen
-                    // until the reader has downloaded and displayed the target.
-                    if(b.online!=null && pending.containsKey(id) && single.equals(Wire.revision(pending.get(id))))
-                        update.remove("dirty:"+id).apply();
-                    if(b.online==null || b.online.loadedIndex(pos.getJSONObject(single).getString("chapter"))<0)
-                        unlocated++;
-                    if(b.online!=null && opened>b.lastOpened) store.resume(b,-1,-1,0,opened);
-                    continue;
-                } else if(opened>b.lastOpened) store.resume(b,-1,-1,0,opened);
-                if(dirty.containsKey(id)) {
-                    if(single==null) update.putString("seen:"+id,Wire.revision(pending.get(id)));
-                    update.remove("dirty:"+id);
-                }
-                update.apply();
-            }
+            if(!journal.getBoolean("hidden:"+id,false) && opened>time) { time=opened; latest=selected; }
+            projectBook(id,url,record,pos,opened,!selected.equals(url),false,conflicts,projection);
         }
         projection.putString("shelf",shelf.toString()).putString("conflicts",conflicts.toString());
         synchronized(journal) { projection.apply(); }
@@ -377,12 +448,12 @@ final class CloudShelf {
             this.chapter=chapter;
         }
 
-        boolean display(Context context,Books books,Book book,int[] at) {
+        boolean display(Context context,Books books,Book book,int[] at,String trail) {
             synchronized(Sync.class) {
                 OnlinePosition current=pending(context,book);
                 if(current==null || !account.equals(current.account) || !revision.equals(current.revision)) return false;
                 if(!books.resume(book,at[0],at[1],at[2],-1)) return false;
-                journal(context,account).edit().putString("seen:"+id(book.id),revision).apply();
+                ResumeTrail.acknowledge(journal(context,account).edit(),id(book.id),revision,trail).apply();
                 return true;
             }
         }
@@ -432,6 +503,10 @@ final class CloudShelf {
                 JSONObject library=dav.read("library_v1");
                 if(library!=null && library.getInt("version")==1) row=library.getJSONObject("books").optJSONObject(id);
             } else if(b.online!=null) row=cachedOnline(b.id);
+            else if(!local.containsKey(id)) {
+                String raw=journal.getString("remote:"+id,null);
+                if(raw!=null) row=new JSONObject(raw);
+            }
             if(row!=null) {
                 validate(id,row);
                 JSONObject pos=row.getJSONObject("positions");
@@ -442,11 +517,13 @@ final class CloudShelf {
                 } else if(pos.length()==1) {
                     String rev=pos.keys().next();
                     if(!rev.equals(journal.getString("seen:"+id,null))) {
-                        int[] at=store.locate(b,pos.getJSONObject(rev));
+                        JSONObject anchor=pos.getJSONObject(rev);
+                        int[] at=store.locate(b,anchor);
+                        String trail=ResumeTrail.capture(context,account.id,store,b,anchor,at);
                         synchronized(Sync.class) {
                             if(at!=null && !Sync.active(b.id) && !journal.contains("dirty:"+id)) {
-                                store.resume(b,at[0],at[1],at[2],-1);
-                                journal.edit().putString("seen:"+id,rev).apply();
+                                if(store.resume(b,at[0],at[1],at[2],-1))
+                                    ResumeTrail.acknowledge(journal.edit(),id,rev,trail).apply();
                             }
                         }
                     }

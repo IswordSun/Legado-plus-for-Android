@@ -10,9 +10,12 @@ import org.json.*;
 
 public final class CloudActivity extends Page {
     private EditText url,user,password;
-    private Switch automatic,library,annotations,stats,groups,sources;
+    private Switch allowHttp,automatic,library,annotations,stats,groups,sources;
+    private String approvedAddress="",savedAddress="";
+    private boolean bindingHttp;
     private TextView status,save,disconnect,test;
     private LinearLayout choices;
+    private ScrollView scroll;
     private boolean working;
 
     @Override protected void onCreate(Bundle state) {
@@ -25,7 +28,7 @@ public final class CloudActivity extends Page {
         top.addView(line("WebDAV",14,GREEN,true));
         root.addView(top,FULL,AUTO);
         rule(root);
-        ScrollView scroll=new ScrollView(this);
+        scroll=new ScrollView(this);
         add(root,scroll,FULL,0,1);
         LinearLayout body=column();
         body.setPadding(dp(20),dp(18),dp(20),dp(24));
@@ -35,6 +38,9 @@ public final class CloudActivity extends Page {
         status.setBackground(fill(SOFT,16));
         status.setPadding(dp(16),dp(14),dp(16),dp(14));
         body.addView(status,FULL,AUTO);
+        choices=column();
+        body.addView(choices);
+        conflicts();
         gap(body,15);
         LinearLayout form=column();
         form.setPadding(dp(16),dp(4),dp(16),dp(4));
@@ -47,6 +53,31 @@ public final class CloudActivity extends Page {
         password=field(form,"密码",a.id.isEmpty()?"请输入应用密码":"已保存，留空沿用","",InputType.TYPE_TEXT_VARIATION_PASSWORD);
         password.setSaveEnabled(false);
         password.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        rule(form);
+        allowHttp=toggle(form,"允许 HTTP",a.allowHttp);
+        allowHttp.setSaveEnabled(false);
+        savedAddress=a.url;
+        approvedAddress=a.allowHttp?a.url:"";
+        allowHttp.setOnCheckedChangeListener((view,checked)->httpChanged(checked));
+        url.addTextChangedListener(new android.text.TextWatcher() {
+            public void beforeTextChanged(CharSequence value,int start,int count,int after) {}
+            public void onTextChanged(CharSequence value,int start,int before,int count) {}
+            public void afterTextChanged(android.text.Editable value) {
+                String address=value.toString().trim();
+                boolean saved=!savedAddress.isEmpty() && savedAddress.equals(address);
+                if(!address.equals(approvedAddress))
+                    bindHttp(saved && DavAccount.get(CloudActivity.this).allowHttp?address:"");
+                password.setHint(saved?"已保存，留空沿用":"请输入应用密码");
+                if(working) return;
+                status.setTextColor(GREEN);
+                status.setText(address.regionMatches(true,0,"http://",0,7) && !allowHttp.isChecked() ?
+                        DavEndpoint.DISABLED:"请测试当前地址的连接");
+            }
+        });
+        if(a.httpBlocked()) {
+            status.setText(DavEndpoint.DISABLED);
+            status.setTextColor(0xff9d3a26);
+        }
         gap(body,16);
         LinearLayout options=column();
         options.setPadding(dp(16),dp(3),dp(16),dp(3));
@@ -64,7 +95,7 @@ public final class CloudActivity extends Page {
         rule(options);
         sources=toggle(options,"书源规则",a.sources);
         gap(body,12);
-        TextView help=label("书架同步包含自定义封面，仅传灰度缩略图。开启自动同步和书架同步后，本地 TXT、EPUB、MOBI 和 AZW3 原文件也会上传。云端书打开时暂存，点阅读页顶部的下载图标可离线保留。分组和置顶可单独同步，内置试读的归组和置顶仅在本机保留。开启阅读统计后，将同步本机历次阅读的书名、日期和时长，内置试读仅在本机统计。书源规则默认关闭，开启后会同步完整规则、启停和删除操作。请检查规则中是否含有私密信息。",13,SUB,false);
+        TextView help=label("书架同步包含自定义封面，仅传保留原色的缩略图。开启自动同步和书架同步后，本地 TXT、EPUB、MOBI 和 AZW3 原文件也会上传。云端书打开时暂存，点阅读页顶部的下载图标可离线保留。分组和置顶可单独同步。开启阅读统计后，将同步本机历次阅读的书名、日期和时长。书源规则默认关闭，开启后会同步完整规则、启停和删除操作。请检查规则中是否含有私密信息。",13,SUB,false);
         help.setLineSpacing(dp(3),1);
         body.addView(help);
         gap(body,18);
@@ -81,10 +112,18 @@ public final class CloudActivity extends Page {
         add(actions,test,0,AUTO,1);
         gap(actions,10);
         add(actions,save,0,AUTO,1);
-        body.addView(actions,FULL,AUTO);
-        choices=column();
-        body.addView(choices);
-        conflicts();
+        actions.setPadding(dp(20),dp(10),dp(20),dp(10));
+        if(android.os.Build.VERSION.SDK_INT>=30) {
+            // Page already reserves system bars. Keep both actions above the IME.
+            actions.setOnApplyWindowInsetsListener((v,insets)->{
+                int keyboard=insets.getInsets(android.view.WindowInsets.Type.ime()).bottom;
+                int bars=insets.getInsets(android.view.WindowInsets.Type.systemBars() |
+                        android.view.WindowInsets.Type.displayCutout()).bottom;
+                v.setPadding(dp(20),dp(10),dp(20),dp(10)+Math.max(0,keyboard-bars));
+                return insets;
+            });
+        }
+        root.addView(actions,FULL,AUTO);
         gap(body,12);
         disconnect=button("断开连接",false,()->{
             if(working) return;
@@ -124,86 +163,115 @@ public final class CloudActivity extends Page {
         parent.addView(s,FULL,dp(53));
         return s;
     }
+    private void bindHttp(String address) {
+        approvedAddress=address;
+        bindingHttp=true;
+        allowHttp.setChecked(!address.isEmpty());
+        bindingHttp=false;
+    }
+    private void httpChanged(boolean checked) {
+        if(bindingHttp) return;
+        String address=url.getText().toString().trim();
+        bindHttp("");
+        if(!checked) {
+            DavAccount.disableHttp(this,DavEndpoint.normalize(address,true));
+            status.setText(DavEndpoint.DISABLED);
+            status.setTextColor(0xff9d3a26);
+            return;
+        }
+        try {
+            if(!DavEndpoint.normalize(address,true).startsWith("http://")) {
+                message("当前使用 HTTPS，无需打开「允许 HTTP」");
+                return;
+            }
+        } catch(DavEndpoint.Invalid invalid) {
+            message(invalid.getMessage());
+            return;
+        }
+        new AlertDialog.Builder(this).setTitle("允许此地址使用 HTTP？")
+            .setMessage("HTTP 会明文传输账号、密码和同步内容。请只在可信网络中使用，建议优先选用 HTTPS。")
+            .setNegativeButton("取消",null).setPositiveButton("允许",(d,i)->{
+                if(!address.equals(url.getText().toString().trim())) return;
+                bindHttp(address);
+                status.setText("已允许本次连接使用 HTTP，同步时保存设置");
+                status.setTextColor(GREEN);
+            }).show();
+    }
     private void busy(boolean value) {
         working=value;
-        for(View item:new View[]{save,test,disconnect,user,url,password,automatic,library,annotations,stats,groups,sources}) item.setEnabled(!value);
+        for(View item:new View[]{save,test,disconnect,user,url,password,allowHttp,automatic,library,annotations,stats,groups,sources}) item.setEnabled(!value);
         if(value) { status.setText("正在同步…"); save.setText("同步中…"); }
     }
     private void submit(boolean check) {
         if(working) return;
+        getSystemService(android.view.inputmethod.InputMethodManager.class)
+                .hideSoftInputFromWindow(url.getWindowToken(),0);
+        scroll.post(()->scroll.scrollTo(0,0));
         if(!check && !library.isChecked() && !annotations.isChecked() && !stats.isChecked() && !groups.isChecked() && !sources.isChecked()) { message("请至少选择一项同步内容"); return; }
         String address=url.getText().toString().trim();
-        Runnable send=()->{
-            busy(true);
-            if(check) {
-                save.setText("立即同步");
-                status.setText("正在测试连接…");
-                Sync.probe(this,address,user.getText().toString(),password.getText().toString(),(b,s,ok)->{
-                    if(isDestroyed()) return;
-                    busy(false);
-                    status.setText(s);
-                    status.setTextColor(ok?GREEN:0xff9d3a26);
-                    save.setText(DavAccount.get(this).id.isEmpty()?"连接并同步":"立即同步");
-                    message(s);
-                });
-                return;
-            }
-            Sync.configure(this,address,user.getText().toString(),password.getText().toString(),
-                automatic.isChecked(),library.isChecked(),annotations.isChecked(),stats.isChecked(),groups.isChecked(),sources.isChecked(),this::complete);
-        };
-        if(address.startsWith("http://")) new AlertDialog.Builder(this).setTitle("确认使用局域网 HTTP？")
-            .setMessage("账号、密码和同步数据将以明文传输。请仅在可信局域网使用，建议使用 HTTPS。")
-            .setNegativeButton("取消",null).setPositiveButton("继续",(d,i)->send.run()).show();
-        else send.run();
+        boolean http=allowHttp.isChecked() && address.equals(approvedAddress);
+        CharSequence caption=save.getText();
+        busy(true);
+        status.setTextColor(GREEN);
+        if(check) {
+            save.setText(caption);
+            status.setText("正在测试连接…");
+            Sync.probe(this,address,user.getText().toString(),password.getText().toString(),http,(b,s,ok)->{
+                if(isDestroyed()) return;
+                busy(false);
+                status.setText(s);
+                status.setTextColor(ok?GREEN:0xff9d3a26);
+                if(scroll.getScrollY()>status.getBottom()) message(s);
+            });
+            return;
+        }
+        Sync.configure(this,address,user.getText().toString(),password.getText().toString(),http,
+            automatic.isChecked(),library.isChecked(),annotations.isChecked(),stats.isChecked(),groups.isChecked(),sources.isChecked(),this::complete);
     }
     private void complete(Books.Book ignored,String text,boolean ok) {
         if(isDestroyed() || isFinishing()) return;
+        DavAccount account=DavAccount.get(this);
+        savedAddress=account.url;
+        if(ok) {
+            password.setText("");
+            url.setText(savedAddress);
+        }
         busy(false);
         status.setText(text);
         status.setTextColor(ok?GREEN:0xff9d3a26);
-        if(!DavAccount.get(this).id.isEmpty()) {
+        if(!account.id.isEmpty()) {
             disconnect.setVisibility(View.VISIBLE);
-            if(ok) password.setText("");
-            password.setHint("已保存，留空沿用");
+            if(savedAddress.equals(url.getText().toString().trim())) password.setHint("已保存，留空沿用");
         }
-        save.setText(ok?"立即同步":"重新同步");
-        message(text);
+        save.setText(account.id.isEmpty()?"连接并同步":ok?"立即同步":"重新同步");
+        if(scroll.getScrollY()>status.getBottom()) message(text);
         conflicts();
+    }
+    void choiceResult(String text,boolean ok) {
+        status.setText(text);
+        status.setTextColor(ok?GREEN:0xff9d3a26);
+        conflicts();
+        scroll.post(()->scroll.scrollTo(0,0));
     }
     private void conflicts() {
         choices.removeAllViews();
         try {
             String account=DavAccount.get(this).id;
-            JSONObject books=new JSONObject(CloudShelf.journal(this,account).getString("conflicts","{}"));
+            android.content.SharedPreferences journal=CloudShelf.journal(this,account);
+            JSONObject books=ProgressChoice.conflicts(journal);
             if(books.length()==0 || !DavAccount.get(this).library) return;
             gap(choices,18);
             choices.addView(label("多台设备读到了不同位置，选择要保留的进度",14,INK,true));
             for(java.util.Iterator<String> it=books.keys();it.hasNext();) {
                 String id=it.next();
-                JSONObject row=books.getJSONObject(id),pos=row.getJSONObject("positions");
-                String title=row.getString("name");
-                JSONArray keys=pos.names();
-                String[] labels=new String[keys.length()];
-                for(int i=0;i<labels.length;i++) {
-                    JSONObject item=pos.getJSONObject(keys.getString(i));
-                    String path=item.getString("chapter"), sample=item.getString("context").trim();
-                    String label=path.matches("local://[a-f0-9]{64}/[0-9]{1,5}") ?
-                        "第 "+(Integer.parseInt(path.substring(path.lastIndexOf('/')+1))+1)+" 章" : "进度 "+(i+1);
-                    labels[i]=label+" · "+(sample.isEmpty() ? item.getInt("offset")==0?
-                        "章首":"位置 "+item.getInt("offset") : sample);
-                }
+                if(journal.getBoolean("hidden:"+id,false)) continue;
+                String title=ReaderNotes.label(books.getJSONObject(id).getString("name"),"阅读进度");
                 gap(choices,8);
                 choices.addView(button(title,false,()->{
                     if(working) return;
-                    new AlertDialog.Builder(this).setTitle(title).setItems(labels,(d,i)->{
-                        try {
-                            Sync.resolve(this,id,pos,keys.getString(i));
-                            busy(true);
-                            Sync.now(this,this::complete);
-                        } catch(JSONException e) { message("进度已更新，请重新同步"); }
-                    }).setNegativeButton("取消",null).show();
+                    ProgressPanel.show(this,account,id,null);
                 }),FULL,AUTO);
             }
-        } catch(JSONException | NumberFormatException invalid) { message("请重新同步进度"); }
+        } catch(JSONException invalid) { message("请重新同步进度"); }
     }
 }

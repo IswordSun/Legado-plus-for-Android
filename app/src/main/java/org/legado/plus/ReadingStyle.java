@@ -98,6 +98,11 @@ record ReadingStyle(int font,int size,int weight,int line,int paragraph,
         return Math.round(value*em/size);
     }
 
+    int verticalInset(boolean upper,int height,float density) {
+        int chosen=Math.round((upper?top:bottom)*density);
+        return Math.max(Math.round(32*density),Math.min(chosen,height/5));
+    }
+
     int inset(Page page,int width) {
         // Limit long tablet lines while leaving room for at least a few
         // characters at maximum font size on a narrow phone.

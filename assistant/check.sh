@@ -92,7 +92,11 @@ java -cp "$work/classes:$work/tests:$zxing" org.legado.companion.ScanDecoderTest
 java -cp "$work/classes:$work/tests:$zxing" org.legado.companion.PairingTest
 java -cp "$work/classes:$work/tests:$zxing" org.legado.companion.ReadingFrameTest
 if [[ -n "$plus" ]]; then
-    javac -encoding UTF-8 --release 17 -cp "$work/classes" -d "$work/tests" "$plus/app/tests/ReadingClockTest.java" "$plus/app/tests/GroupDataTest.java" "$plus/app/tests/ChapterMatchTest.java"
+    javac -encoding UTF-8 --release 17 -cp "$work/classes" -d "$work/tests" "$plus/app/tests/ReadingClockTest.java" "$plus/app/tests/GroupDataTest.java" "$plus/app/tests/ChapterMatchTest.java" "$plus/app/tests/DavEndpointTest.java"
+    java -cp "$work/classes:$work/tests" org.legado.plus.DavEndpointTest
+    javac -encoding UTF-8 --release 17 -cp "$work/classes" -d "$work/tests" "$plus/app/tests/BoxAddressTest.java" "$plus/app/tests/BoxNotesTest.java"
+    java -cp "$work/classes:$work/tests" org.legado.plus.BoxAddressTest
+    java -cp "$work/classes:$work/tests" org.legado.plus.BoxNotesTest
     java -cp "$work/classes:$work/tests" org.legado.plus.ReadingClockTest
     java -cp "$work/classes:$work/tests" org.legado.plus.GroupDataTest
     java -cp "$work/classes:$work/tests" org.legado.plus.ChapterMatchTest

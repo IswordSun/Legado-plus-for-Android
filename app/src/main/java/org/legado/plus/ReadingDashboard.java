@@ -149,7 +149,7 @@ final class ReadingDashboard {
         return block;
     }
 
-    private static String duration(long seconds) {
+    static String duration(long seconds) {
         long hours=seconds/3600,minutes=seconds/60%60;
         if(hours>0) return hours+" 小时"+(minutes>0?" "+minutes+" 分钟":"");
         if(minutes>0 || seconds==0) return minutes+" 分钟";

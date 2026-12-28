@@ -68,7 +68,7 @@ final class DavReplay {
                 return;
             }
             if(op.equals("connect")) {
-                Sync.configure(c,url,"reader","example",job.optBoolean("auto",true),job.optBoolean("library",true),
+                Sync.configure(c,url,"reader","example",true,job.optBoolean("auto",true),job.optBoolean("library",true),
                         job.optBoolean("annotations",true),job.optBoolean("stats",true),
                         job.optBoolean("groups",job.optBoolean("library",true)),job.optBoolean("sources",false),(b,s,ok)->record(c,job,s,ok));
                 return;
@@ -438,7 +438,8 @@ final class DavReplay {
                             CloudShelf.OnlinePosition target=CloudShelf.pending(c,book);
                             if(target!=null) {
                                 int[] at=store.locate(book,target.anchor,true);
-                                if(at==null || !target.display(c,store,book,at)) throw new IOException();
+                                String trail=ResumeTrail.capture(c,target.account,store,book,target.anchor,at);
+                                if(at==null || !target.display(c,store,book,at,trail)) throw new IOException();
                             }
                             record(c,job,s,true);
                         } catch(IOException failure) { record(c,job,"未能打开目标章节",false); }
@@ -489,9 +490,13 @@ final class DavReplay {
                     String key=it.next();
                     int index=job.getInt("index");
                     String address=b.online==null?id+"/"+index:b.address(index);
-                    if(pos.getJSONObject(key).getString("chapter").equals(address))
-                        Sync.resolve(c,CloudShelf.id(id),pos,key);
+                    if(pos.getJSONObject(key).getString("chapter").equals(address)) {
+                        ProgressChoice draft=new ProgressChoice(c,DavAccount.get(c).id,CloudShelf.id(id));
+                        Sync.resolve(c,draft,key,(book,s,ok)->record(c,job,s,ok));
+                        return;
+                    }
                 }
+                throw new JSONException("no candidate");
             }
             if(op.equals("folders") || op.equals("state") || op.equals("probe") || op.equals("snapshot")) record(c,job,"snapshot",true);
             else Sync.now(c,(book,s,ok)->record(c,job,s,ok));

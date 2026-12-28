@@ -28,7 +28,7 @@ import static org.legado.plus.Page.*;
 public final class BookDetailsPanel extends Fragment {
     private static final String TAG="book-details";
     private static final int LIMIT=100;
-    private enum Action { SHOW, READ, COVER, OFFLINE, REFRESH, INCLUDE, INTRO }
+    private enum Action { SHOW, READ, COVER, OFFLINE, REFRESH, INCLUDE, INTRO, RESTORE }
     private final Handler main=new Handler(Looper.getMainLooper());
     private Context app;
     private SharedPreferences journal,shelf;
@@ -61,7 +61,8 @@ public final class BookDetailsPanel extends Fragment {
         }
         boolean edition=prefs==journal && key!=null && (key.equals("edition:"+book.id) ||
                 book.groupIdentity!=null && key.equals("chosen:"+book.groupIdentity));
-        if(key==null || edition || prefs==shelf && key.equals(book.id) || prefs==journal && key.equals("shelf")) {
+        if(key==null || edition || prefs==shelf && key.equals(book.id) || prefs==journal &&
+                (key.equals("shelf") || key.equals("resume:"+CloudShelf.id(book.id)) || key.equals("conflicts"))) {
             // A background sync also writes the shared projection when only
             // another book changes. Do not discard an explicit user action.
             if(acting && key!=null && !edition && (prefs!=shelf || prefs.contains(key))) {
@@ -142,7 +143,11 @@ public final class BookDetailsPanel extends Fragment {
     // Re-project before invoking any action. A synced choice can hide an
     // edition without deleting its catalogue, files or shelf metadata.
     private void resolve(Action action) {
+        resolve(action,null);
+    }
+    private void resolve(Action action,ResumeTrail selectedTrail) {
         if(closed || !isResumed()) return;
+        if(acting && action==Action.RESTORE) return;
         if(!current()) { close(); return; }
         main.removeCallbacks(reload);
         acting=action!=Action.SHOW;
@@ -160,6 +165,8 @@ public final class BookDetailsPanel extends Fragment {
                 if(candidate.id.equals(selected.id)) { found=candidate; break; }
             }
             Book fresh=found;
+            boolean restored=action==Action.RESTORE && selectedTrail!=null && selectedTrail.restore(app,fresh);
+            ResumeTrail trail=action==Action.SHOW?ResumeTrail.preview(app,owner,fresh):null;
             if(action==Action.INTRO && fresh!=null && fresh.online!=null && fresh.intro.isEmpty() &&
                     current() && !request.isInterrupted()) {
                 try {
@@ -180,9 +187,14 @@ public final class BookDetailsPanel extends Fragment {
                 HomeActivity page=(HomeActivity)getActivity();
                 if(!current() || fresh==null || page.isFinishing() || page.isDestroyed()) { close(); return; }
                 if(action==Action.INTRO) { resolve(Action.SHOW); return; }
+                if(action==Action.RESTORE) {
+                    if(!restored) page.message("进度或正文有变化，请重新确认");
+                    resolve(Action.SHOW);
+                    return;
+                }
                 if(action==Action.SHOW) {
                     book=fresh;
-                    render(page,source);
+                    render(page,source,trail);
                     return;
                 }
                 if(fresh.cloud!=selected.cloud || (fresh.online!=null)!=(selected.online!=null) ||
@@ -221,7 +233,7 @@ public final class BookDetailsPanel extends Fragment {
         return "";
     }
 
-    private void render(HomeActivity p,String source) {
+    private void render(HomeActivity p,String source,ResumeTrail trail) {
         releaseViews();
         Dialog d=dialog=new Dialog(p,android.R.style.Theme_Material_Light_Dialog_NoActionBar);
         d.getWindow().setBackgroundDrawable(p.fill(PAPER,22));
@@ -241,18 +253,21 @@ public final class BookDetailsPanel extends Fragment {
         header(p,body,source);
         p.gap(body,14);
         status(p,body);
-        p.gap(body,16);
-        LinearLayout description=p.row();
-        p.add(description,p.label("简介",16,INK,true),0,AUTO,1);
-        if(book.intro.isEmpty() && book.online!=null) {
-            fetch=link(p,"从书源获取",()->resolve(Action.INTRO));
-            description.addView(fetch);
+        if(trail!=null) resumeCard(p,body,trail);
+        if(!book.intro.isEmpty() || book.online!=null) {
+            p.gap(body,16);
+            LinearLayout description=p.row();
+            p.add(description,p.label("简介",16,INK,true),0,AUTO,1);
+            if(book.intro.isEmpty()) {
+                fetch=link(p,"从书源获取",()->resolve(Action.INTRO));
+                description.addView(fetch);
+            }
+            body.addView(description,FULL,AUTO);
+            p.gap(body,7);
+            TextView intro=p.label(book.intro.isEmpty()?"暂无简介":book.intro,15,SUB,false);
+            intro.setLineSpacing(p.dp(4),1);
+            body.addView(intro,FULL,AUTO);
         }
-        body.addView(description,FULL,AUTO);
-        p.gap(body,7);
-        TextView intro=p.label(book.intro.isEmpty()?"暂无简介":book.intro,15,SUB,false);
-        intro.setLineSpacing(p.dp(4),1);
-        body.addView(intro,FULL,AUTO);
         p.gap(body,4);
         p.gap(root,13);
         LinearLayout actions=p.row();
@@ -260,7 +275,7 @@ public final class BookDetailsPanel extends Fragment {
             p.add(actions,p.button("离线阅读",false,()->resolve(Action.OFFLINE)),0,AUTO,1);
             p.gap(actions,10);
         }
-        String title="在读".equals(ShelfView.state(book))?"继续阅读":"阅读";
+        String title=book.cloudState==3?"选择进度":"在读".equals(ShelfView.state(book))?"继续阅读":"阅读";
         p.add(actions,p.button(title,true,()->resolve(Action.READ)),0,AUTO,1.2f);
         root.addView(actions,FULL,AUTO);
         d.show();
@@ -295,8 +310,7 @@ public final class BookDetailsPanel extends Fragment {
         row.addView(cover,width,Math.round(width*1.36f));
         p.gap(row,15);
         String type=ShelfView.type(book);
-        if(Stories.index(book.id)>=0) type="内置短篇";
-        else if(book.online==null && !book.cloud) type+="  ·  "+book.format.toUpperCase(Locale.ROOT);
+        if(book.online==null && !book.cloud) type+="  ·  "+book.format.toUpperCase(Locale.ROOT);
         TextView badge=p.label(type,13,GREEN,true);
         badge.setBackground(p.fill(SOFT,8));
         badge.setPadding(p.dp(8),p.dp(3),p.dp(8),p.dp(3));
@@ -369,6 +383,43 @@ public final class BookDetailsPanel extends Fragment {
                     resolve(Action.INCLUDE);
                 });
                 card.addView(include,FULL,AUTO);
+            }
+        }
+        body.addView(card,FULL,AUTO);
+    }
+
+    private void resumeCard(HomeActivity p,LinearLayout body,ResumeTrail trail) {
+        p.gap(body,14);
+        LinearLayout card=p.column();
+        card.setBackground(p.fill(WHITE,16));
+        card.setPadding(p.dp(14),p.dp(13),p.dp(14),p.dp(14));
+        LinearLayout head=p.row();
+        p.add(head,p.label("续读",16,INK,true),0,AUTO,1);
+        head.addView(p.label(trail.heading,14,GREEN,true));
+        card.addView(head,FULL,AUTO);
+        p.gap(card,8);
+        card.addView(p.label(trail.title,15,INK,true),FULL,AUTO);
+        if(!trail.text.isEmpty()) {
+            p.gap(card,4);
+            card.addView(p.label(trail.text,14,SUB,false),FULL,AUTO);
+        }
+        if(!trail.quote.isEmpty()) {
+            p.gap(card,10);
+            TextView quote=p.label("附近划线  ·  "+trail.quote,14,GREEN,false);
+            quote.setMaxLines(3);
+            quote.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            card.addView(quote,FULL,AUTO);
+        }
+        if(!trail.otherTitle.isEmpty()) {
+            p.gap(card,12);
+            p.rule(card);
+            p.gap(card,10);
+            card.addView(p.label(trail.otherTitle,14,INK,true),FULL,AUTO);
+            p.gap(card,4);
+            card.addView(p.label(trail.otherText,14,SUB,false),FULL,AUTO);
+            if(!trail.button.isEmpty()) {
+                p.gap(card,10);
+                card.addView(p.button(trail.button,false,()->resolve(Action.RESTORE,trail)),FULL,AUTO);
             }
         }
         body.addView(card,FULL,AUTO);

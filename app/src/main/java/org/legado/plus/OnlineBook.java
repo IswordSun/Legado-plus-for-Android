@@ -242,6 +242,15 @@ final class OnlineBook {
 
     File chapterFile(String url) { return new File(directory,Wire.digest(url)+".txt"); }
 
+    // Cheap shelf filter. Only the export pass validates chapters against the current TOC.
+    boolean hasCachedText() {
+        try(var chapters=Files.newDirectoryStream(directory.toPath(),"*.txt")) {
+            return chapters.iterator().hasNext();
+        } catch(IOException | java.nio.file.DirectoryIteratorException unavailable) {
+            return false;
+        }
+    }
+
     String read(Context c,int chapter,boolean network) throws IOException {
         String url=link(chapter);
         File cache=chapterFile(url);

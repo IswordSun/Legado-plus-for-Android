@@ -15,9 +15,7 @@ import android.text.style.LeadingMarginSpan;
 import android.text.style.LineHeightSpan;
 import android.text.style.MetricAffectingSpan;
 import android.text.style.ReplacementSpan;
-import android.view.MotionEvent;
 import android.view.View;
-import android.view.ViewConfiguration;
 import android.widget.TextView;
 import java.util.BitSet;
 import org.json.JSONArray;
@@ -31,9 +29,17 @@ final class RichPage {
         void link(int spine,String fragment);
     }
     final ReaderSlice slice;
+    final int sectionStart,sectionEnd;
     final SpannableStringBuilder content;
     final boolean full;
     final String heading;
+    CharSequence displayedText(android.content.Context context,boolean simplified) throws java.io.IOException {
+        if(!simplified || full) return content;
+        android.text.SpannableString copy=new android.text.SpannableString(
+                Lexicon.readerText(context,content.toString()));
+        android.text.TextUtils.copySpansFrom(content,0,content.length(),Object.class,copy,0);
+        return copy;
+    }
     private final TxtPosition p;
     private final java.util.ArrayList<Illustration> pictures=new java.util.ArrayList<>();
     private boolean fetching;
@@ -47,10 +53,14 @@ final class RichPage {
     RichPage(TxtPosition p,JSONObject data,int at,String title,int screen,int viewport,int inset,float em,
              ReaderImages media,Actions actions,ChapterStops.Section part,OnlineArt.Image[] paths,ReadingStyle style) {
         this.p=p;
-        int section=part.slot(at);
-        int begin=section==0?0:part.points[section], end=part.next(section);
-        if(begin>0 && p.body.charAt(begin-1)!='\n') begin=0;
-        if(end>0 && p.body.charAt(end-1)!='\n') end=-1;
+        // An inline link can name a chapter in the middle of a paragraph.
+        // Keep the same display window when approaching that paragraph from either side.
+        int section=part.slot(at),left=section,right=section+1;
+        while(left>0 && p.body.charAt(part.points[left]-1)!='\n') left--;
+        while(right<part.points.length && p.body.charAt(part.points[right]-1)!='\n') right++;
+        int begin=left==0?0:part.points[left],end=part.next(right-1);
+        sectionStart=begin;
+        sectionEnd=end;
         slice=new ReaderSlice(p,data,at,begin,end,style!=null && style.skipBlank());
         content=new SpannableStringBuilder(slice.text);
         full=(data.optBoolean("fixed") || slice.text.trim().equals("\ufffc")) &&
@@ -58,7 +68,14 @@ final class RichPage {
                 data.optJSONArray("images").length()==1 &&
                 (data.optJSONArray("notes")==null || data.optJSONArray("notes").length()==0);
         int width=Math.max(1,full?screen:screen-2*inset);
-        int height=Math.max(1,full?viewport-1:Math.round(viewport*.88f));
+        int available=Math.round(viewport*.88f);
+        if(!full && media!=null && style!=null) {
+            float density=media.density();
+            available=Math.min(available,viewport-style.verticalInset(true,viewport,density)
+                    -style.verticalInset(false,viewport,density)
+                    -Math.round((style.line()+style.paragraph())*density+em*.4f));
+        }
+        int height=Math.max(1,full?viewport-1:available);
         boolean[] topHeading={false};
         BitSet reserved=!full && style!=null && style.indent()?new BitSet():null;
         ranges(data,"blocks",(row,a,b)->{
@@ -372,36 +389,10 @@ final class RichPage {
         }
     }
 
-    // Leave TextView's selectable movement method in place. A long press selects
-    // text and a drag scrolls. Only a short tap inside an actual link activates it.
-    static void enableTaps(TextView view) {
-        int slop=ViewConfiguration.get(view.getContext()).getScaledTouchSlop();
-        view.setOnTouchListener(new View.OnTouchListener() {
-            private float x,y;
-            private boolean armed;
-            @Override public boolean onTouch(View v,MotionEvent event) {
-                float px=event.getX(),py=event.getY();
-                switch(event.getActionMasked()) {
-                    case MotionEvent.ACTION_DOWN:
-                        x=px;y=py;armed=!view.hasSelection();break;
-                    case MotionEvent.ACTION_MOVE:
-                        if(Math.abs(px-x)>slop || Math.abs(py-y)>slop) armed=false;
-                        break;
-                    case MotionEvent.ACTION_UP:
-                        if(armed && event.getEventTime()-event.getDownTime()<ViewConfiguration.getLongPressTimeout())
-                            activate(view,px+view.getScrollX()-view.getTotalPaddingLeft(),
-                                    py+view.getScrollY()-view.getTotalPaddingTop());
-                        armed=false;break;
-                    default: armed=false;
-                }
-                return false;
-            }
-        });
-    }
-
-    private static void activate(TextView view,float x,float y) {
+    // The pager checks links before interpreting the same tap as a turn.
+    static boolean activate(TextView view,float x,float y) {
         Layout l=view.getLayout();
-        if(l==null || y<0 || y>=l.getHeight() || !(view.getText() instanceof Spanned s)) return;
+        if(l==null || y<0 || y>=l.getHeight() || !(view.getText() instanceof Spanned s)) return false;
         int line=l.getLineForVertical((int)y),from=l.getLineStart(line),to=l.getLineEnd(line);
         for(Target t:s.getSpans(from,to,Target.class)) {
             int a=Math.max(from,s.getSpanStart(t)),b=Math.min(to,s.getSpanEnd(t));
@@ -410,8 +401,9 @@ final class RichPage {
             float pad=t.note?view.getTextSize()*.28f:0;
             if(x>=Math.min(left,right)-pad && x<=Math.max(left,right)+pad) {
                 view.post(()->t.onClick(view));
-                break;
+                return true;
             }
         }
+        return false;
     }
 }

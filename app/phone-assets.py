@@ -22,8 +22,15 @@ with zipfile.ZipFile(apk) as bundle:
         sys.exit("Unexpected native reader libraries")
     if any(p.endswith((".crt", ".key", ".jks", "/local.xml")) for p in bundle.namelist()):
         sys.exit("Unexpected lab assets")
-    if b"DavReplay;" in bundle.read("classes.dex") or b"127.0.0.1:18927" in bundle.read("classes.dex"):
-        sys.exit("Lab code in phone APK")
+    if any(name.startswith("assets/stories/") for name in bundle.namelist()):
+        sys.exit("Bundled story in phone APK")
+    excluded = ("DavReplay;", "127.0.0.1:18927", "Lorg/legado/plus/Stories;", "短篇书房", "今日试读",
+                "海岛来信", "山野手记", "橘子汽水", "月球旅店", "雨停以前", "风过田野", "春日邮局")
+    for name in bundle.namelist():
+        if re.fullmatch(r"classes[0-9]*\.dex", name):
+            dex = bundle.read(name)
+            if any(marker.encode() in dex for marker in excluded):
+                sys.exit("Lab code or story in phone APK")
 name = f"Legado-plus-for-Android-v{version}-{abi}.apk"
 sha = hashlib.sha256(apk.read_bytes()).hexdigest()
 feed = {"tag_name": "v"+version, "prerelease": False, "draft": False,

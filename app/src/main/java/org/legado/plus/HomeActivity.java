@@ -27,7 +27,7 @@ public final class HomeActivity extends Page {
     private Books books;
     private List<Book> items;
     private SharedPreferences prefs;
-    private BoxDiscovery devices;
+    private BoxHub devices;
     private LinearLayout root,body;
     private ListView shelf;
     private ShelfManager manager;
@@ -52,10 +52,11 @@ public final class HomeActivity extends Page {
         root=root();
         prefs=getSharedPreferences("home",MODE_PRIVATE);
         books=new Books(this);
+        Entry.prepareShelf(this,books,prefs,IO);
         manager=new ShelfManager(this,IO,state);
         view=new ShelfView(this,state);
         Sync.start(books);
-        devices=new BoxDiscovery(this);
+        devices=new BoxHub(this);
         if(state!=null) {
             tab=state.getInt("tab");
             first=state.getInt("first");
@@ -73,16 +74,6 @@ public final class HomeActivity extends Page {
                 themes.restore(s);
         }
         pad=dp(getResources().getConfiguration().screenWidthDp<360 ? 16:21);
-        if(!prefs.getBoolean("seeded",false)) {
-            TextView welcome=label("正在准备书架…",17,GREEN,false);
-            welcome.setGravity(Gravity.CENTER);
-            root.addView(welcome,FULL,FULL);
-            load(()->{
-                for(int i=Stories.TITLES.length-1;i>0;i--) Stories.add(this,books,i);
-                prefs.edit().putBoolean("seeded",true).apply();
-                return null;
-            },false);
-        }
         if(state==null) Entry.launch(this,getIntent());
     }
 
@@ -120,8 +111,11 @@ public final class HomeActivity extends Page {
             getSystemService(android.net.ConnectivityManager.class).registerDefaultNetworkCallback(network);
             listening=true;
         } catch(RuntimeException unavailable) { listening=false; }
+        if(!loading) {
+            refresh();
+            devices.resumeReading(items);
+        }
         Sync.request(this);
-        if(!loading) refresh();
         if(tab==3 && dashboard==null) themes.resume();
     }
     private void remember() {
@@ -162,6 +156,7 @@ public final class HomeActivity extends Page {
         super.onPause();
     }
     @Override protected void onDestroy() {
+        devices.close();
         if(updating!=null) updating.close();
         if(searchPage!=null && !isChangingConfigurations()) searchPage.close();
         super.onDestroy();
@@ -331,14 +326,16 @@ public final class HomeActivity extends Page {
         } else {
             boolean shared=!DavAccount.get(this).id.isEmpty();
             items.sort((a,b)->{
-                boolean sampleA=Stories.index(a.id)>=0,sampleB=Stories.index(b.id)>=0;
-                if(sampleA!=sampleB) return sampleA?1:-1;
-                if(shared && !sampleA) return Long.compare(b.displayOpened,a.displayOpened);
+                if(shared) return Long.compare(b.displayOpened,a.displayOpened);
                 return a.opened==b.opened?a.id.compareTo(b.id):Long.compare(b.opened,a.opened);
             });
         }
         List<Book> matches=manager.matching(items,view,true);
         List<Tile> tiles=manager.project(matches,alpha,view.active());
+        if(items.isEmpty() && tiles.isEmpty() && manager.current()==null && !view.active() && !manager.selecting()) {
+            emptyShelf();
+            return;
+        }
         shelf=new ListView(this);
         shelf.setDivider(null);
         shelf.setSelector(android.R.color.transparent);
@@ -349,8 +346,11 @@ public final class HomeActivity extends Page {
         if(!manager.error().isEmpty()) head.addView(label(manager.error(),14,INK,false));
         if(!manager.selecting()) {
             if(group==null && !view.active()) {
-                head.addView(featured());
-                gap(head,5);
+                Book last=byId(prefs.getString("last",""));
+                if(last!=null) {
+                    head.addView(featured(last));
+                    gap(head,5);
+                }
             }
             LinearLayout strip=row();
             String caption=view.active()?"筛选结果":group==null?"我的书架":"组内书籍";
@@ -443,8 +443,26 @@ public final class HomeActivity extends Page {
         return null;
     }
 
-    private View featured() {
-        Book b=byId(prefs.getString("last",""));
+    private void emptyShelf() {
+        first=offset=0;
+        ScrollView scroll=new ScrollView(this);
+        body=column();
+        body.setPadding(pad,dp(3),pad,dp(25));
+        body.addView(featured(null));
+        heading("更多添加方式");
+        option("refresh","WebDAV 同步","从云端同步书架和阅读进度",
+                ()->startActivity(new Intent(this,CloudActivity.class)));
+        option("Kindle","连接 Kindle","从设备书架取回原书",()->select(2));
+        option("search","在线搜书","从已启用的书源中查找",()->{
+            tab=1;
+            searchPage=new OnlineSearch(this,false);
+            refresh();
+        });
+        scroll.addView(body,FULL,AUTO);
+        add(root,scroll,FULL,0,1);
+    }
+
+    private View featured(Book b) {
         boolean fresh=b==null;
         FrameLayout box=new FrameLayout(this) {
             @Override protected void onLayout(boolean changed,int l,int t,int r,int b) {
@@ -459,29 +477,32 @@ public final class HomeActivity extends Page {
         LinearLayout copy=column();
         int width=getResources().getConfiguration().screenWidthDp;
         copy.setPadding(dp(19),dp(13),0,dp(13));
-        String last=fresh?"今日试读":"上次阅读";
+        String last=fresh?"我的书架":"上次阅读";
         if(!fresh && SerialUpdates.count(b)>0) last+=" · "+SerialUpdates.count(b)+" 章更新";
         TextView caption=line(last,12,GREEN,true);
         caption.setLetterSpacing(.13f);
         copy.addView(caption);
         gap(copy,4);
-        TextView name=line(fresh?Stories.TITLES[0]:b.title,25,INK,true);
+        TextView name=line(fresh?"添加第一本书":b.title,25,INK,true);
         name.setTypeface(Typeface.create("serif",Typeface.BOLD));
+        if(fresh) name.setAutoSizeTextTypeUniformWithConfiguration(14,25,1,android.util.TypedValue.COMPLEX_UNIT_SP);
         copy.addView(name,FULL,AUTO);
         gap(copy,4);
-        String progress=fresh ? "第一章  潮汐邮局" : (b.rich ? b.format.toUpperCase(Locale.ROOT) : "第 "+(b.chapter+1)+" 章")+"  ·  已读 "+b.percent+"%";
+        String progress=fresh ? "从手机文件或链接导入" : (b.rich ? b.format.toUpperCase(Locale.ROOT) : "第 "+(b.chapter+1)+" 章")+"  ·  已读 "+b.percent+"%";
         if(!fresh && (b.cloud || b.temporary)) progress="云端 · 点击继续阅读";
-        copy.addView(line(progress,13,0xff385e51,false),FULL,AUTO);
+        boolean conflict=!fresh && b.cloudState==3;
+        if(conflict) progress="多台设备的进度不同";
+        copy.addView(fresh?label(progress,13,0xff385e51,false):line(progress,13,0xff385e51,false),FULL,AUTO);
         gap(copy,12);
         LinearLayout read=row();
         read.setPadding(dp(15),dp(8),dp(12),dp(8));
         read.setBackground(fill(GREEN,22));
-        read.addView(line(fresh?"开始阅读":"继续阅读",14,WHITE,true));
+        read.addView(line(fresh?"导入书籍":conflict?"选择进度":"继续阅读",14,WHITE,true));
         gap(read,7);
         read.addView(new Glyph(this,"go",WHITE,17),dp(18),dp(18));
         copy.addView(read,AUTO,AUTO);
         box.addView(copy,new FrameLayout.LayoutParams(dp((int)(width*.49f)),AUTO,Gravity.CENTER_VERTICAL));
-        action(box,null,()->{ if(fresh) openStory(0); else open(b); });
+        action(box,null,()->{ if(fresh) chooseImport(); else open(b); });
         return box;
     }
 
@@ -493,7 +514,7 @@ public final class HomeActivity extends Page {
 
     FrameLayout cover(Book b,boolean small,boolean rows) {
         FrameLayout tile=new FrameLayout(this);
-        Art art=new Art(this,Stories.index(b.id),b.title);
+        Art art=new Art(this,b.title);
         art.setBackground(fill(WHITE,small?2:4));
         art.setElevation(dp(small?1:2));
         art.setClipToOutline(true);
@@ -592,11 +613,12 @@ public final class HomeActivity extends Page {
             unread=SerialUpdates.count(b);
             tile=cover(b,false,rows);
             boolean remote=b.temporary || b.cloud;
-            if(remote || b.kindle) badge(tile,remote?"云端":b.online!=null?"在线":"本地",remote);
-            int idx=Stories.index(b.id);
-            info=b.online!=null?"在线":idx<0?"本地 "+b.format.toUpperCase(Locale.ROOT):Stories.TYPES[idx];
+            if(b.cloudState==3) badge(tile,"待选",true);
+            else if(remote || b.kindle) badge(tile,remote?"云端":b.online!=null?"在线":"本地",remote);
+            info=b.online!=null?"在线":"本地 "+b.format.toUpperCase(Locale.ROOT);
             if(b.id.equals(prefs.getString("last","")) || b.percent>0) info="已读 "+b.percent+"%";
             if(remote) info="云端";
+            if(b.cloudState==3) info+=" · 进度待确认";
         }
         if(unread>0) info=unread+" 章更新 · "+info;
         if(rows) {
@@ -684,17 +706,18 @@ public final class HomeActivity extends Page {
     }
     @Override protected void onActivityResult(int request,int result,Intent data) {
         super.onActivityResult(request,result,data);
+        if(devices.result(request,result,data)) return;
         if(coverEditor!=null && coverEditor.result(request,result,data)) return;
         if(sources!=null && sources.result(request,result,data)) return;
         if(request!=PICK || result!=RESULT_OK || data==null) return;
         Uri uri=data.getData();
         if(uri==null || !"content".equals(uri.getScheme())) {message("无法读取所选文件");return;}
         message("正在导入书籍");
-        load(()->books.add(uri),false);
+        load(()->books.add(uri));
     }
 
-    private interface Import { Book run() throws IOException; }
-    private void load(Import job,boolean read) {
+    interface Import { Book run() throws IOException; }
+    void load(Import job) {
         if(loading) return;
         loading=true;
         IO.execute(()->{
@@ -707,14 +730,13 @@ public final class HomeActivity extends Page {
                 runOnUiThread(()->{
                     loading=false;
                     if(!active || isDestroyed() || isFinishing()) return;
-                    if(added!=null && !read) {
+                    if(added!=null) {
                         message("已在书架中 · "+added.title);
                         manager.reset();
                         view.clear();
                         tab=first=offset=0;
                     }
                     refresh();
-                    if(read && added!=null) open(added);
                 });
             } catch(IOException|RuntimeException e) {
                 runOnUiThread(()->{
@@ -726,8 +748,21 @@ public final class HomeActivity extends Page {
     }
 
     void open(Book b) { openOnline(b,-1); }
+    void readSelected(String owner,String id,boolean useLocal) {
+        if(!active || loading || !owner.equals(DavAccount.get(this).id)) return;
+        Book b=byId(id);
+        if(b==null || !b.id.equals(id) || CloudShelf.journal(this,owner).getBoolean("hidden:"+CloudShelf.id(id),false))
+            return;
+        if(useLocal) {
+            if(books.local(id)!=null) startActivity(new Intent(this,BookActivity.class).putExtra("book",id));
+        } else open(b);
+    }
     void openOnline(Book b,int chapter) {
         if(loading) return;
+        if(chapter<0 && b.cloudState==3) {
+            ProgressPanel.show(this,DavAccount.get(this).id,CloudShelf.id(b.id),b.cloud?null:b.id);
+            return;
+        }
         loading=true;
         if(b.cloud) message("正在读取云端书籍…");
         Sync.open(this,b,(ready,status,ok)->{
@@ -743,11 +778,6 @@ public final class HomeActivity extends Page {
             if(ready.online!=null && chapter<0 && !status.isEmpty()) message(status);
             startActivity(new Intent(this,BookActivity.class).putExtra("book",ready.id).putExtra("startChapter",chapter));
         });
-    }
-    private void openStory(int i) {
-        Book b=byId(Stories.id(i));
-        if(b!=null) open(b);
-        else load(()->Stories.add(this,books,i),true);
     }
     private void assistant(String action) {
         Intent i=new Intent(this,org.legado.companion.MainActivity.class);
@@ -831,70 +861,27 @@ public final class HomeActivity extends Page {
             refresh();
         });
         option("scan","书源助手","辅助授权、手机填表与伴读",()->assistant(null));
-        heading("短篇书房");
-        body.addView(label("内置原创短篇，打开即可加入书架。",14,SUB,false));
-        gap(body,10);
-        for(int i=0;i<Stories.TITLES.length;i++) {
-            int idx=i;
-            LinearLayout card=row();
-            card.setPadding(0,dp(10),0,dp(10));
-            Art art=new Art(this,i,Stories.TITLES[i]);
-            art.setBackground(fill(WHITE,3));
-            art.setClipToOutline(true);
-            card.addView(art,dp(47),dp(68));
-            gap(card,14);
-            LinearLayout detail=column();
-            detail.addView(label(Stories.TITLES[i],17,INK,true));
-            gap(detail,4);
-            detail.addView(label(Stories.TYPES[i],13,SUB,false));
-            add(card,detail,0,AUTO,1);
-            card.addView(label(byId(Stories.id(i))==null?"加入并读":"阅读",14,GREEN,true));
-            gap(card,4);
-            card.addView(new Glyph(this,"next",GREEN,16),dp(18),dp(22));
-            action(card,null,()->openStory(idx));
-            body.addView(card);
-        }
+    }
+
+    @Override public void onRequestPermissionsResult(int request,String[] permissions,int[] grants) {
+        super.onRequestPermissionsResult(request,permissions,grants);
+        devices.permission(request,grants);
+    }
+
+    void refreshBox() {
+        if(active && tab==2) refresh();
     }
 
     private void kindle() {
-        LinearLayout card=column();
-        int p=dp(20);
-        card.setPadding(p,p,p,p);
-        card.setBackground(fill(SOFT,19));
-        card.addView(label("连接 Kindle",22,INK,true));
-        gap(card,10);
-        card.addView(label("在 Kindle 的书源登录页选择手机填表、辅助授权或手机伴读，再扫描配对码。",15,GREEN,false));
-        gap(card,18);
-        card.addView(button("扫描配对码",true,()->assistant("SCAN")));
-        body.addView(card);
-        option("grid","手动配对","输入地址与 8 位访问码，仅用于辅助授权",()->assistant("MANUAL"));
-        heading("LegadoBox 工具箱");
-        body.addView(label("在同一 Wi-Fi 下打开 Kindle 工具箱，可查找它的管理地址。",14,SUB,false));
-        gap(body,15);
-        TextView scan=button("查找附近的工具箱",false,()->{});
-        LinearLayout results=column();
-        scan.setOnClickListener(v->{
-            results.removeAllViews();
-            scan.setText("正在查找…");
-            scan.setEnabled(false);
-            devices.start(new BoxDiscovery.Listener(){
-                public void found(String name,String url) {
-                    gap(results,14);
-                    results.addView(label(name,16,INK,true));
-                    TextView address=label(url,15,GREEN,false);
-                    address.setTextIsSelectable(true);
-                    results.addView(address);
-                }
-                public void done(String msg) {
-                    scan.setEnabled(true);
-                    scan.setText("重新查找");
-                    gap(results,15);
-                    results.addView(label(msg,14,SUB,false));
-                }
-            });
-        });
-        body.addView(scan);
-        body.addView(results);
+        devices.render(body);
+        heading("书源助手");
+        option("scan","扫描配对码","手机填表、网页授权与伴读",()->assistant("SCAN"));
+        option("grid","手动配对","输入书源登录页的地址和 8 位访问码",()->assistant("MANUAL"));
+        heading("跨端同步");
+        int pending=0;
+        for(Book book:items) if(book.cloudState==3) pending++;
+        option("refresh","WebDAV 同步",pending==0?"同步书架、阅读进度、书签和笔记":pending+" 本书的阅读进度待确认",
+                ()->startActivity(new Intent(this,CloudActivity.class)));
     }
 
     private void profile() {
@@ -923,7 +910,7 @@ public final class HomeActivity extends Page {
         });
         heading("云端同步");
         DavAccount account=DavAccount.get(this);
-        option("Kindle","WebDAV",account.id.isEmpty()?"未连接":account.auto?"自动同步":"手动同步",
+        option("Kindle","WebDAV",account.id.isEmpty()?"未连接":account.httpBlocked()?"HTTP 已关闭":account.auto?"自动同步":"手动同步",
             ()->startActivity(new Intent(this,CloudActivity.class)));
         heading("阅读偏好");
         ReadingStyle style=ReadingStyle.load(this);

@@ -98,6 +98,23 @@ final class Marks {
         return entries;
     }
 
+    static String nearby(Context c,String url,JSONObject anchor) {
+        int at=anchor.optInt("offset"),best=3073;
+        String quote="";
+        try {
+            for(Entry e:list(c,url)) {
+                if(e.bookmark() || e.quote.trim().isEmpty() || !e.chapter.equals(anchor.optString("chapter"))
+                        || !e.value.optString("document").equals(anchor.optString("document"))) continue;
+                int distance=Math.max(0,Math.max(e.start-at,at-e.end));
+                if(distance<best) {
+                    quote=e.quote;
+                    best=distance;
+                }
+            }
+        } catch(JSONException unavailable) { return ""; }
+        return quote;
+    }
+
     static synchronized void remove(Context c,String url,Entry entry) throws JSONException {
         JSONObject state=read(c,url);
         JSONObject live=state.getJSONObject("marks");

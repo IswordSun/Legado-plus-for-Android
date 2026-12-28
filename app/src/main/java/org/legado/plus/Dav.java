@@ -14,16 +14,19 @@ final class Dav {
     static final String ROOT="kindle-legado/legado/", BOOKS="legado/books/";
     private static final int LIMIT=4*1024*1024, TIMEOUT=15000;
     private final String base, authorization;
+    private final DavAccount account;
     private boolean directories, files;
     static final class Problem extends IOException {
         Problem(String message) { super(message); }
     }
     Dav(DavAccount cfg) throws Exception {
+        account=cfg;
+        cfg.checkTransport();
         base=cfg.url;
         authorization=cfg.authorization();
     }
-    static void probe(DavAccount saved,String address,String username,String secret) throws Exception {
-        String url=DavAccount.normalize(address),user=username.trim();
+    static void probe(DavAccount saved,String address,String username,String secret,boolean allowHttp) throws Exception {
+        String url=DavEndpoint.normalize(address,allowHttp),user=username.trim();
         if(user.isEmpty() || user.contains(":") || user.contains("\n") || user.contains("\r") ||
                 (secret.isEmpty() && !(url.equals(saved.url) && user.equals(saved.user))))
             throw new Problem("请填写完整的 WebDAV 地址、账号和密码");
@@ -31,6 +34,8 @@ final class Dav {
         check(result);
     }
     private HttpURLConnection connect(String path) throws IOException {
+        // Background covers and originals can outlive the settings screen.
+        account.checkTransport();
         HttpURLConnection c=(HttpURLConnection)new URL(base+path).openConnection();
         c.setConnectTimeout(TIMEOUT);
         c.setReadTimeout(TIMEOUT);
@@ -42,6 +47,7 @@ final class Dav {
         return c;
     }
     private static void check(int code) throws Problem {
+        if(code<200 || code>=300) android.util.Log.w("LegadoDAV","response http="+code);
         if (code==401 || code==403) throw new Problem("请检查 WebDAV 账号、应用密码和读写权限");
         if (code==429 || code==503) throw new Problem("服务器繁忙，请稍后重试");
         if (code>=300 && code<400) throw new Problem("地址发生跳转，请填写最终的 WebDAV 地址");

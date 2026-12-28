@@ -24,9 +24,9 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * Display-only DNS-SD compatibility with https://github.com/jun3chou/LegadoBox
+ * DNS-SD compatibility with https://github.com/jun3chou/LegadoBox
  * (android-app, cn.legadobox.companion.net.LanDiscoveryEngine.discoverNsd).
- * Service advertisements are untrusted. Never probe, connect or persist them.
+ * Discovery only displays candidates. BoxHub requires explicit selection before connecting.
  */
 final class BoxDiscovery {
     interface Listener {

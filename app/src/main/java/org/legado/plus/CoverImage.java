@@ -12,9 +12,9 @@ import java.nio.ByteBuffer;
 import java.util.zip.CRC32;
 import java.util.zip.DeflaterOutputStream;
 
-/** Converts an image selected by the user to the e-ink thumbnail in covers.rs. */
+/** Color PNG previews for the shared Kindle/Android shelf, with white behind transparent pixels. */
 final class CoverImage {
-    private static final int WIDTH=360, HEIGHT=540, MAX_PNG=208*1024;
+    private static final int WIDTH=360, HEIGHT=540, MAX_PNG=CloudCovers.MAX;
     private static final int MAX_FILE=32*1024*1024, MAX_SIDE=32768;
     private static final long MAX_PIXELS=64_000_000L;
     private static final String TOO_LARGE="封面图片不能超过 32 MiB";
@@ -71,7 +71,7 @@ final class CoverImage {
         return decode(f,true);
     }
 
-    private static byte[] decode(File f,boolean color) throws IOException {
+    private static byte[] decode(File f,boolean localOnly) throws IOException {
         check();
         if(f==null || !f.isFile() || f.length()==0) throw new Problem(UNREADABLE);
         if(f.length()>MAX_FILE) throw new Problem(TOO_LARGE);
@@ -107,7 +107,13 @@ final class CoverImage {
             int sw=image.getWidth(),sh=image.getHeight();
             int[] pixels=new int[sw*sh];
             image.getPixels(pixels,0,sw,0,0,sw,sh);
-            return encode(pixels,sw,sh,orientation,w,h,color);
+            // The bounded v1 transfer accepts RGB. Reduce dimensions for noisy
+            // photos instead of discarding chroma or raising the network limit.
+            for(int percent:new int[]{100,78,60}) {
+                byte[] png=encode(pixels,sw,sh,orientation,w,h,percent);
+                if(png.length<=(localOnly?3*MAX_PNG:MAX_PNG)) return png;
+            }
+            throw new Problem("封面缩略图过大");
         } catch(Problem e) { throw e; }
         catch(RuntimeException invalid) { throw new Problem(INVALID); }
         catch(OutOfMemoryError low) { throw new Problem("内存不足，请选择分辨率较低的封面"); }
@@ -116,7 +122,7 @@ final class CoverImage {
 
     // Use the original oriented dimensions for the aspect ratio, even when
     // native decoders round subsampled dimensions differently.
-    private static byte[] encode(int[] pixels,int sw,int sh,int orientation,int w,int h,boolean color) throws IOException {
+    private static byte[] encode(int[] pixels,int sw,int sh,int orientation,int w,int h,int percent) throws IOException {
         int width,height;
         if(w*HEIGHT>=h*WIDTH) {
             width=Math.min(w,WIDTH);
@@ -125,12 +131,14 @@ final class CoverImage {
             height=Math.min(h,HEIGHT);
             width=Math.max(2,w*height/h);
         }
+        width=Math.max(2,width*percent/100);
+        height=Math.max(2,height*percent/100);
         boolean swap=orientation>=5;
         boolean flipX=orientation==2 || orientation==3 || orientation==7 || orientation==8;
         boolean flipY=orientation==3 || orientation==4 || orientation==6 || orientation==7;
         ByteArrayOutputStream compressed=new ByteArrayOutputStream();
         try(DeflaterOutputStream zlib=new DeflaterOutputStream(compressed)) {
-            byte[] row=new byte[width*(color?3:1)+1]; // PNG filter 0
+            byte[] row=new byte[width*3+1]; // PNG filter 0
             for(int y=0;y<height;y++) {
                 check();
                 int v=y*(swap?sw:sh)/height;
@@ -139,16 +147,10 @@ final class CoverImage {
                     int i=swap?v:u, j=swap?u:v;
                     int argb=pixels[(flipY?sh-1-j:j)*sw+(flipX?sw-1-i:i)];
                     int alpha=argb>>>24;
-                    if(color) {
-                        for(int k=0;k<3;k++) {
-                            int channel=(argb>>(16-8*k))&255;
-                            row[3*x+1+k]=(byte)((channel*alpha+255*(255-alpha)+127)/255);
-                        }
-                        continue;
+                    for(int k=0;k<3;k++) {
+                        int channel=(argb>>(16-8*k))&255;
+                        row[3*x+1+k]=(byte)((channel*alpha+255*(255-alpha)+127)/255);
                     }
-                    // Match stb's grayscale weights and Kindle's white alpha matte.
-                    int gray=((argb>>16&255)*77+(argb>>8&255)*150+(argb&255)*29)>>8;
-                    row[x+1]=(byte)((gray*alpha+255*(255-alpha)+127)/255);
                 }
                 zlib.write(row);
             }
@@ -157,12 +159,11 @@ final class CoverImage {
         try(DataOutputStream png=new DataOutputStream(bytes)) {
             png.writeLong(0x89504e470d0a1a0aL);
             byte[] header=ByteBuffer.allocate(13).putInt(width).putInt(height).put((byte)8).array();
-            if(color) header[9]=2; // 8-bit RGB locally, grayscale on the wire
+            header[9]=2; // 8-bit RGB
             chunk(png,0x49484452,header);
             chunk(png,0x49444154,compressed.toByteArray()); // IDAT
             chunk(png,0x49454e44,new byte[0]); // IEND
         }
-        if(bytes.size()>(color?3*MAX_PNG:MAX_PNG)) throw new Problem("封面缩略图过大");
         return bytes.toByteArray();
     }
 

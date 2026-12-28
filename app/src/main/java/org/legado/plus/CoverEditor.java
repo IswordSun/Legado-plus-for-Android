@@ -251,7 +251,7 @@ final class CoverEditor {
         }
         p.gap(info,wide?8:16);
         String hint=state.reset?"恢复后将移除自定义封面。":
-                preview?"封面按灰度保存，原书保持不变。":"支持 JPEG、PNG、WebP，最大 32 MiB。";
+                preview?"封面保留原色，原书保持不变。":"支持 JPEG、PNG、WebP，最大 32 MiB。";
         info.addView(caption(hint,14,SUB,false));
         p.gap(info,4);
         String sync=account.id.isEmpty() || !account.library?"封面暂存本机，开启书架同步后会上传。":

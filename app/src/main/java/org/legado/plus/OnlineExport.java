@@ -4,6 +4,8 @@ package org.legado.plus;
 import android.content.Context;
 import android.os.SystemClock;
 import java.io.*;
+import java.security.DigestOutputStream;
+import java.security.MessageDigest;
 import java.util.*;
 import java.util.function.IntConsumer;
 import org.json.*;
@@ -15,7 +17,7 @@ final class OnlineExport {
     private OnlineExport() {}
 
     record Result(File file, String name, int exported, int total, int images, int missing, int unknown,
-                  String account, Book book) {
+                  String account, Book book, String bookUrl) {
         void check(Context c) throws IOException { validate(c, account, book); }
     }
 
@@ -54,6 +56,10 @@ final class OnlineExport {
     }
 
     static Result create(Context c, Book book, boolean epub, IntConsumer progress) throws IOException {
+        return create(c,book,epub,false,progress);
+    }
+
+    static Result create(Context c, Book book, boolean epub, boolean forKindle, IntConsumer progress) throws IOException {
         if (book==null || book.online==null) throw new Online.Problem("仅在线书籍可导出缓存");
         String account=DavAccount.get(c).id;
         validate(c, account, book);
@@ -66,7 +72,9 @@ final class OnlineExport {
             int saved=0, unknown=0;
             long last=SystemClock.elapsedRealtime();
             int images=0, missing=0;
-            try (OutputStream out=new BufferedOutputStream(new FileOutputStream(temp),65536);
+            MessageDigest hash=forKindle?TxtIndex.sha256():null;
+            try (FileOutputStream file=new FileOutputStream(temp);
+                 OutputStream out=new BufferedOutputStream(hash==null?file:new DigestOutputStream(file,hash),65536);
                  OfflineEpub archive=epub?new OfflineEpub(out):null) {
                 if (!epub) {
                     line(out,book.title);
@@ -109,7 +117,7 @@ final class OnlineExport {
             validate(c,account,book);
             local.checkCatalog();
             Result result=new Result(temp,name(book,saved<book.count,epub),saved,book.count,images,missing,
-                    unknown,account,book);
+                    unknown,account,book,hash==null?null:"local://"+Wire.hex(hash.digest()));
             complete=true;
             return result;
         } finally {

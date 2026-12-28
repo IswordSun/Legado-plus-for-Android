@@ -85,17 +85,21 @@ final class CloudCovers {
     }
 
     private static void load(Context app,Book book,String account,ImageView image) {
-        Bitmap remote=null;
-        if(account.isEmpty() || HASH.matcher(account).matches()) {
+        // A downloaded book may already have the color original while a
+        // pre-upgrade DAV account still holds a gray thumbnail. A deliberate
+        // cover edit always wins, even if the picture itself is monochrome.
+        boolean original=custom(index(app,account),book).isEmpty();
+        Bitmap bitmap=original?embedded(app,book):null;
+        if(bitmap==null && (account.isEmpty() || HASH.matcher(account).matches())) {
             String hash=index(app,account).getString(book.id,"");
             if(HASH.matcher(hash).matches()) {
-                remote=cached(app,account,hash);
-                if(remote==null) INVALID.add(account+hash);
+                bitmap=cached(app,account,hash);
+                if(bitmap==null) INVALID.add(account+hash);
             }
         }
-        Bitmap bitmap=remote!=null ? remote : embedded(app,book);
+        if(bitmap==null && !original) bitmap=embedded(app,book);
         if(bitmap!=null) show(image,account,bitmap,null);
-        if(book.online!=null && custom(index(app,account),book).isEmpty())
+        if(book.online!=null && original)
             OnlineCovers.bind(image,account,book);
     }
 

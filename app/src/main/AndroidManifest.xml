@@ -17,5 +17,9 @@
         <provider android:name="org.legado.plus.UpdateProvider" android:exported="false"
             android:authorities="${applicationId}.updates" android:grantUriPermissions="true"/>
         <activity android:name="org.legado.plus.CloudActivity" android:exported="false"/>
+        <activity android:name="org.legado.plus.BoxReadingActivity" android:exported="false"
+            android:configChanges="orientation|screenSize|keyboardHidden"/>
+        <activity android:name="org.legado.plus.BoxScanActivity" android:exported="false"
+            android:screenOrientation="portrait" android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen"/>
     </application>
 </manifest>

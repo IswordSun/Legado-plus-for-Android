@@ -54,6 +54,18 @@ final class Lexicon {
         return table=maps;
     }
 
+    // Keep Android's UTF-16 offsets and all source anchors valid, including astral characters.
+    static String readerText(Context c,String text) throws IOException {
+        SparseIntArray map=simplified(c);
+        StringBuilder result=new StringBuilder(text.length());
+        for(int i=0;i<text.length();) {
+            int cp=text.codePointAt(i),value=map.get(cp,cp);
+            result.appendCodePoint(Character.charCount(cp)==Character.charCount(value)?value:cp);
+            i+=Character.charCount(cp);
+        }
+        return result.toString();
+    }
+
     static String clip(String text,int limit) {
         if(text.length()*3<=limit) return text;
         byte[] bytes=text.getBytes(UTF_8);

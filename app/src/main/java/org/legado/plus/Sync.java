@@ -59,15 +59,16 @@ final class Sync {
     static synchronized boolean canExpire(Book b) {
         return !active(b.id) && cold.remove(b.id);
     }
-    static void probe(Context context,String url,String user,String secret,Done done) {
+    static void probe(Context context,String url,String user,String secret,boolean allowHttp,Done done) {
         Context app=context.getApplicationContext();
         IO.execute(()->{
             try {
-                Dav.probe(DavAccount.get(app),url,user,secret);
+                Dav.probe(DavAccount.get(app),url,user,secret,allowHttp);
+                android.util.Log.i("LegadoDAV","probe ok");
                 main.post(()->done.complete(null,"WebDAV 连接正常，未更改云端内容",true));
             } catch(Exception e) {
-                main.post(()->done.complete(null,e instanceof IllegalArgumentException?
-                    "请检查服务器地址，公网地址需使用 HTTPS":failure(e),false));
+                diagnostic("probe",e);
+                main.post(()->done.complete(null,failure(e),false));
             }
         });
     }
@@ -91,6 +92,10 @@ final class Sync {
         update.apply();
     }
     static void stage(SharedPreferences p,SharedPreferences.Editor update,Book book,int chapter,int offset,boolean finished) {
+        stage(p,update,book,chapter,offset,finished,false);
+    }
+    static void stage(SharedPreferences p,SharedPreferences.Editor update,Book book,int chapter,int offset,
+            boolean finished,boolean restored) {
         String id=CloudShelf.id(book.id);
         try {
             String seen=p.getString("seen:"+id,null);
@@ -98,23 +103,39 @@ final class Sync {
             if(seen!=null) base.put(seen);
             JSONObject dirty=new JSONObject().put("chapter",chapter).put("offset",offset)
                     .put("finished",finished).put("base",base);
+            if(restored) dirty.put("restored",true);
             if(book.online!=null) dirty.put("chapterUrl",book.online.loadedLink(chapter));
             update.putString("dirty:"+id,dirty.toString());
         } catch(JSONException impossible) { throw new IllegalStateException(impossible); }
     }
-    static void resolve(Context c,String id,JSONObject positions,String selected) throws JSONException {
-        JSONObject dirty=new JSONObject().put("base",positions.names()).put("choice",positions.getJSONObject(selected));
-        CloudShelf.journal(c,DavAccount.get(c).id).edit().putString("dirty:"+id,dirty.toString()).apply();
+    static void resolve(Context c,ProgressChoice draft,String revision,Done done) {
+        Context app=c.getApplicationContext();
+        IO.execute(()->{
+            DavAccount account=DavAccount.get(app);
+            try {
+                draft.check(app);
+                if(!draft.selectable(revision)) throw new Dav.Problem("该位置无法定位，请刷新目录后重试");
+                new CloudShelf(app,account,new Dav(account)).choose(draft,revision);
+                DavAccount.prefs(app).edit().putString("status","已保存阅读进度").apply();
+                main.post(()->done.complete(null,"已保存阅读进度",true));
+            } catch(Exception e) {
+                diagnostic("choose",e);
+                main.post(()->done.complete(null,failure(e),false));
+            } finally {
+                DavAccount.prefs(app).edit().putLong("refresh",android.os.SystemClock.elapsedRealtimeNanos()).apply();
+            }
+        });
     }
 
     static void request(Context context) {
         Context c=context.getApplicationContext();
         DavAccount a=DavAccount.get(c);
-        if(a.id.isEmpty() || !a.auto || !queued.compareAndSet(false,true)) return;
+        if(a.id.isEmpty() || !a.auto || a.httpBlocked() ||
+                !queued.compareAndSet(false,true)) return;
         IO.execute(()->{
             queued.set(false);
             DavAccount current=DavAccount.get(c);
-            if(current.auto && current.id.equals(a.id)) run(c,null);
+            if(current.auto && !current.httpBlocked() && current.id.equals(a.id)) run(c,null);
         });
     }
     interface Done { void complete(Book downloaded,String status,boolean success); }
@@ -122,7 +143,10 @@ final class Sync {
         synchronized(Sync.class) { cold.remove(book.id); }
         Context app=c.getApplicationContext();
         DavAccount account=DavAccount.get(c);
-        if(!book.cloud && (!book.kindle || (!account.auto && book.online==null) || account.id.isEmpty())) {
+        // A confirmed offline return has already resolved the cached page. Do
+        // not make it wait behind a DAV job or a foreground annotation GET.
+        if(!book.cloud && (!book.kindle || (!account.auto && book.online==null) || account.id.isEmpty()
+                || ResumeTrail.pendingReturn(c,account,book))) {
             done.complete(book,"",true);
             return;
         }
@@ -143,7 +167,7 @@ final class Sync {
                     copy=book.id.startsWith("cloud://") ? shelf.fetchOnline(book) : dav.fetch(new Books(app),book);
                     CloudShelf.journal(app,account.id).edit().remove("seen:"+CloudShelf.id(book.id)).apply();
                 }
-                if(account.auto || copy.online!=null) shelf.resume(copy);
+                if(book.cloud || account.auto || copy.online!=null) shelf.resume(copy);
             } catch(Exception e) { message=failure(e); }
             Book ready=copy;
             String status=message;
@@ -157,16 +181,18 @@ final class Sync {
         Context app=c.getApplicationContext();
         IO.execute(()->run(app,done));
     }
-    static void configure(Context c,String url,String user,String secret,boolean auto,boolean library,boolean annotations,boolean stats,boolean groups,boolean sources,Done done) {
+    static void configure(Context c,String url,String user,String secret,boolean allowHttp,boolean auto,boolean library,boolean annotations,boolean stats,boolean groups,boolean sources,Done done) {
         Context app=c.getApplicationContext();
         IO.execute(()->{
             try {
                 boolean first=DavAccount.get(app).id.isEmpty();
-                DavAccount.save(app,url,user,secret,auto,library,annotations,stats,groups,sources);
+                DavAccount.save(app,url,user,secret,allowHttp,auto,library,annotations,stats,groups,sources);
                 if(first) adoptOffline(app);
             } catch(Exception e) {
-                main.post(()->done.complete(null,e instanceof IllegalArgumentException ?
-                    "请检查地址和账号，首次连接或更改账号需要输入密码":"无法保存密码，请检查设备密钥库",false));
+                diagnostic("configure",e);
+                main.post(()->done.complete(null,e instanceof DavEndpoint.Invalid ? failure(e) :
+                    e instanceof IllegalArgumentException ? "请检查账号，首次连接或更改地址、账号后需要输入密码":
+                    "无法保存密码，请检查设备密钥库",false));
                 return;
             }
             run(app,done);
@@ -248,7 +274,10 @@ final class Sync {
             if(shelf.unresolved>0) message+=" · "+shelf.unresolved+" 本进度待选择";
             if(shelf.unlocated>0) message+=" · "+shelf.unlocated+" 本无法定位，已保留原进度";
             ok=true;
-        } catch(Exception e) { message=failure(e); }
+        } catch(Exception e) {
+            diagnostic(done==null?"auto":"sync",e);
+            message=failure(e);
+        }
         delay=ok ? 300000 : lastFailed ? Math.min(delay*2,300000) : 30000;
         lastFailed=!ok;
         if(!account.id.isEmpty()) DavAccount.prefs(c).edit().putString("status",message)
@@ -267,7 +296,17 @@ final class Sync {
             });
         }
     }
+    // Never log exception messages or a URI. Both can contain account data.
+    private static void diagnostic(String stage,Exception e) {
+        String reason=e instanceof DavEndpoint.Invalid bad?bad.reason:e.getClass().getSimpleName();
+        android.util.Log.w("LegadoDAV",stage+" failed reason="+reason);
+    }
     static String failure(Exception e) {
+        if(e instanceof DavEndpoint.Invalid) return e.getMessage();
+        if(e instanceof java.net.UnknownHostException) return "无法解析 WebDAV 域名，请检查域名和网络";
+        if(e instanceof java.net.SocketTimeoutException) return "WebDAV 连接或响应超时，请检查网络和端口";
+        if(e instanceof java.net.ConnectException || e instanceof java.net.NoRouteToHostException)
+            return "无法连接 WebDAV 服务器，请检查网络、地址和端口";
         if(e instanceof Dav.Problem || e instanceof Online.Problem || e instanceof Publication.Problem) return e.getMessage();
         if(e instanceof JSONException) return "同步文件格式不兼容，已保留本机数据";
         if(e instanceof javax.net.ssl.SSLException) return "无法验证 WebDAV 安全连接";

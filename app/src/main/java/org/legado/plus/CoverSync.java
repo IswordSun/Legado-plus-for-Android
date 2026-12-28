@@ -146,7 +146,13 @@ final class CoverSync {
         for(String id:order("nextPublish")) {
             Book b=books.get(id);
             String key=base(b);
-            if(b.cloud || b.temporary || !HASH.matcher(key).matches() || doc.has(key)) continue;
+            if(b.cloud || b.temporary || !HASH.matcher(key).matches()) continue;
+            String existing=doc.optString(key,"");
+            // Only a local copy of the identical book can replace a verified
+            // legacy gray original. Never refetch the book or visit its source.
+            if(!existing.isEmpty() && (b.online!=null || !b.rich ||
+                    !existing.equals(prefs.getString("original:"+id,"")) ||
+                    existing.equals(prefs.getString("colorChecked:"+key,"")))) continue;
             // Never contact a website or mark a pending download as missing during sync.
             File preview=null;
             if(b.online!=null) {
@@ -156,6 +162,14 @@ final class CoverSync {
             if(++count>BATCH) { next=id; break; }
             checkAccount();
             try {
+                if(!existing.isEmpty()) {
+                    if(!CloudCovers.available(c,account,existing,true)) continue;
+                    byte[] prior=CloudCovers.read(c,account,existing);
+                    if(prior[25]!=0) {
+                        prefs.edit().putString("colorChecked:"+key,existing).apply();
+                        continue;
+                    }
+                }
                 File embedded=preview!=null?preview:store.cover(b);
                 if(embedded==null) {
                     if(b.embeddedCover==null) prefs.edit().putBoolean("skip:"+key,true).apply();
@@ -176,7 +190,8 @@ final class CoverSync {
             checkAccount();
             validate(latest);
             boolean updated=false;
-            for(Map.Entry<String,String> row:added.entrySet()) if(!latest.has(row.getKey())) {
+            for(Map.Entry<String,String> row:added.entrySet()) if(Objects.equals(
+                    latest.opt(row.getKey()),doc.opt(row.getKey()))) {
                 latest.put(row.getKey(),row.getValue());
                 updated=true;
             }

@@ -21,7 +21,7 @@ final class ReaderNotes {
             .comparingInt((Item item) -> item.chapter < 0 ? Integer.MAX_VALUE : item.chapter)
             .thenComparingInt(item -> item.entry.start);
 
-    private static String label(String name, String fallback) {
+    static String label(String name, String fallback) {
         // A stale or malformed catalogue can use a signed URL as its title.
         if (name == null || name.trim().isEmpty() || name.contains("://") || name.trim().startsWith("//"))
             return fallback;
@@ -45,7 +45,7 @@ final class ReaderNotes {
     }
 
     // Match the Kindle reader's literal ASCII folding, independent of locale.
-    private static String fold(String s) {
+    static String fold(String s) {
         char[] copy = null;
         for (int i = 0; i < s.length(); i++) {
             char c = s.charAt(i);
@@ -77,7 +77,11 @@ final class ReaderNotes {
     }
 
     static String filename(Books.Book book, boolean markdown) {
-        String title = label(book.title, "阅读笔记").trim();
+        return filename(book.title, markdown);
+    }
+
+    static String filename(String name, boolean markdown) {
+        String title = label(name, "阅读笔记").trim();
         StringBuilder stem = new StringBuilder();
         int bytes = 0;
         for (int i = 0; i < title.length();) {
@@ -94,7 +98,7 @@ final class ReaderNotes {
         return stem + "-阅读笔记." + (markdown ? "md" : "txt");
     }
 
-    private static void text(Writer out, String prefix, String value, boolean markdown) throws IOException {
+    static void text(Writer out, String prefix, String value, boolean markdown) throws IOException {
         out.write(prefix);
         boolean lineStart = true;
         int digits = 0;

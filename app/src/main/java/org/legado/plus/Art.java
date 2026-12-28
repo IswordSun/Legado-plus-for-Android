@@ -8,23 +8,21 @@ import java.util.Random;
 /** Small original illustrations, rendered at the actual screen density. */
 final class Art extends View {
     private static final int DARK=0xff143e36, CREAM=0xfffff2cf;
-    private final int design;
     private final String title;
     private final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path shape=new Path();
     private static final Bitmap GRAIN=grain();
 
-    Art(Context c,int design,String title) {
+    Art(Context c,String title) {
         super(c);
-        this.design=design;
         this.title=title;
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
     }
 
-    static Art coast(Context c) { return new Art(c,-2,null); }
+    static Art coast(Context c) { return new Art(c,null); }
 
     @Override protected void onMeasure(int width,int height) {
-        if(design!=-2 && MeasureSpec.getMode(height)!=MeasureSpec.EXACTLY) {
+        if(title!=null && MeasureSpec.getMode(height)!=MeasureSpec.EXACTLY) {
             int size=MeasureSpec.getSize(width);
             setMeasuredDimension(size,Math.round(size*1.36f));
         } else super.onMeasure(width,height);
@@ -144,110 +142,18 @@ final class Art extends View {
     }
 
     private void cover(Canvas c) {
-        Random r=new Random(11);
-        int ink=DARK;
-        switch(design) {
-            case 0:
-                c.save(); c.translate(-169,8); c.scale(.86f,.9f); sea(c); c.restore();
-                grad(c,0xffdbeadf,0x00dbeadf,49,100);
-                break;
-            case 1:
-                grad(c,0xffeee7c2,0xff96c0ae,150,100);
-                circle(c,0xffffefb7,68,62,16);
-                for(int i=0;i<4;i++) ridge(c,new int[]{0xff98b6a0,0xff659b88,0xff347767,0xff22584e}[i],100,88+i*12,11,16+i*2);
-                for(int i=0;i<72;i++) pine(c,r.nextInt(102),147+r.nextInt(6),8+r.nextInt(30),0xff0b3c36);
-                bird(c,35,56,4,DARK); bird(c,44,52,2,DARK);
-                break;
-            case 2:
-                grad(c,0xffffb84d,0xfff97629,145,100);
-                ink=0xff793719;
-                for(int i=0;i<23;i++) circle(c,0x87fffcd0,r.nextInt(100),r.nextInt(98)+50,r.nextFloat()*2);
-                c.save(); c.translate(50,98); c.rotate(-20);
-                circle(c,0xffffebaf,0,0,34);
-                circle(c,0xfff48316,0,0,30);
-                for (int i=0;i<9;i++) {
-                    c.rotate(40); rect(c,0xffffebb8,-1,0,2,31);
-                    poly(c,0xffffbc31,1,4,1,27,7,27);
-                }
-                circle(c,0xffffebaf,0,0,4);
-                p.setColor(0xff26604a); c.rotate(-24); c.drawOval(-2,-43,31,-32,p);
-                c.restore();
-                break;
-            case 3:
-                ink=CREAM;
-                grad(c,0xff17233f,0xff346780,146,100);
-                for(int i=0;i<92;i++) circle(c,0xb5ffffdc,r.nextInt(100),r.nextInt(120),r.nextFloat()*.75f);
-                circle(c,0xffffe9af,57,80,25);
-                for(int i=0;i<24;i++) circle(c,0x1fbc9668,42+r.nextInt(28),66+r.nextInt(29),r.nextFloat()*4);
-                ridge(c,0xff263a54,100,110,6,1);
-                ridge(c,0xff101c32,100,119,8,7);
-                rect(c,0xff0d172b,47,99,16,19);
-                poly(c,0xff0d172b,45,99,55,90,65,99);
-                rect(c,0xffffad47,51,101,4,7); rect(c,CREAM,57,101,3,4);
-                break;
-            case 4:
-                ink=0xfff8f8e8;
-                grad(c,0xff417897,0xffa4cfcc,146,100);
-                p.setColor(0x80ebfffb); p.setStrokeWidth(.45f);
-                for(int i=0;i<132;i++) {
-                    float x=r.nextInt(110),y=r.nextInt(147);
-                    c.drawLine(x,y,x-3,y+r.nextInt(15),p);
-                }
-                p.setColor(0x90eef4e3);
-                for(int i=0;i<4;i++) c.drawOval(20+i*13,110+i*7,53+i*13,111+i*7,p);
-                c.save(); c.translate(51,92); c.rotate(12);
-                rect(c,DARK,-.8f,-34,1.6f,52);
-                p.setColor(0xffd94026); c.drawArc(-32,-32,32,24,180,180,true,p);
-                p.setColor(0xffff7453); c.drawArc(-17,-32,17,24,180,180,true,p);
-                c.restore();
-                break;
-            case 5:
-                grad(c,0xffffedb5,0xffffd174,145,100);
-                ridge(c,0xffcc9635,100,93,7,10);
-                rect(c,0xff835526,66,64,2,32);
-                for(int i=0;i<24;i++) circle(c,0xff315949,56+r.nextInt(25),62+r.nextInt(11),5+r.nextInt(5));
-                ridge(c,0xffe7ad3c,100,104,7,2);
-                for(int i=0;i<60;i++) {
-                    c.save(); c.translate(r.nextInt(100),129+r.nextInt(37)); c.rotate(15+r.nextInt(17));
-                    int color=i%2==0 ? 0xffb87d26:0xffffe599;
-                    rect(c,color,0,-24,.7f,26);
-                    for(int k=0;k<4;k++) {
-                        poly(c,color,0,-22+k*3,4,-28+k*3,3,-23+k*3);
-                        poly(c,color,0,-21+k*3,-4,-27+k*3,-3,-22+k*3);
-                    }
-                    c.restore();
-                }
-                break;
-            case 6:
-                grad(c,0xfff2c9bb,0xffedaa9b,145,100);
-                ink=0xff783931;
-                c.save(); c.rotate(-12,50,99);
-                rect(c,0xfffdf3db,17,81,66,41);
-                poly(c,0xffe2ba99,17,81,50,109,83,81);
-                poly(c,0xfffffae3,17,81,50,107,83,81);
-                circle(c,0xffb74431,50,106,4);
-                c.restore();
-                for(int i=0;i<8;i++) {
-                    c.save(); c.translate(12+r.nextInt(81),i<5?53+r.nextInt(24):122+r.nextInt(18)); c.rotate(i*15);
-                    for(int k=0;k<5;k++) {c.rotate(72); circle(c,0xfffff3e3,0,4,3);}
-                    circle(c,0xffc96e45,0,0,1.9f); c.restore();
-                }
-                break;
-            default:
-                int[] colors={0xff1e625e,0xff435877,0xff93543e,0xff484445,0xff335440};
-                c.drawColor(colors[Math.floorMod(title.hashCode(),colors.length)]);
-                ink=CREAM;
-                for (int i=0;i<12;i++) {
-                    p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(.45f); circle(c,0x80fff2ca,80,145,20+i*5);
-                }
-                p.setStyle(Paint.Style.FILL);
-        }
-        p.setColor(ink);
+        int[] colors={0xff1e625e,0xff435877,0xff93543e,0xff484445,0xff335440};
+        c.drawColor(colors[Math.floorMod(title.hashCode(),colors.length)]);
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(.45f);
+        for(int i=0;i<12;i++) circle(c,0x80fff2ca,80,145,20+i*5);
+        p.setStyle(Paint.Style.FILL);
+        p.setColor(CREAM);
         p.setTypeface(Typeface.create("serif", Typeface.BOLD));
         p.setTextAlign(Paint.Align.CENTER);
         p.setTextSize(16.5f);
         p.setLetterSpacing(.065f);
-        if(design<0 && title.length()<=16) {
+        if(title.length()<=16) {
             float width=p.measureText(title);
             if(width>84 && width<119) p.setTextSize(16.5f*83/width);
         }
@@ -260,9 +166,6 @@ final class Art extends View {
             c.drawText(s,51,32+i*21,p);
             left=left.substring(n);
         }
-        p.setTextSize(4.6f);
-        p.setLetterSpacing(.18f);
-        if (design>=0) c.drawText("短 篇  ·  0"+(design+1),51,43,p);
         p.setLetterSpacing(0);
         p.setColor(Color.WHITE);
         p.setShader(new LinearGradient(0,0,9,0,new int[]{0x40000000,0x08ffffff,0x30ffffff,0x26000000,0x00000000},
@@ -275,7 +178,7 @@ final class Art extends View {
         int w=getWidth(), h=getHeight();
         if(w==0 || h==0) return;
         c.save();
-        if(design==-2) {
+        if(title==null) {
             c.scale(w/360f,h/160f);
             sea(c);
         } else {

@@ -47,6 +47,7 @@ final class Books {
         }
 
         boolean fixed(int i) { return i >= 0 && fixedPages.get(i); }
+        boolean allFixed() { return fixedPages.nextClearBit(0)>=linearCount; }
         final int chapter, percent, count, linearCount;
         // "opened" also orders fresh local imports. Only lastOpened goes to WebDAV.
         final long opened, lastOpened;
@@ -486,6 +487,16 @@ final class Books {
         } catch(JSONException invalid) { throw new Online.Problem("在线书籍信息或目录不完整"); }
     }
 
+    boolean retireBundledText(String id,java.util.concurrent.Executor io) {
+        synchronized(shelf) {
+            if(!shelf.contains(id)) return false;
+            // Hide before the first shelf projection. Only discard the generated index.
+            shelf.edit().remove(id).apply();
+            io.execute(()->file(id,"").delete());
+            return true;
+        }
+    }
+
     Book addText(String id, String title, String author, String text) throws IOException {
         if (id == null || id.isEmpty() || id.startsWith("local://")) throw new IOException("无效的图书标识");
         File tmp = File.createTempFile("book", ".part", directory);
@@ -597,6 +608,10 @@ final class Books {
     JSONObject anchor(Book b, int chapter, int offset, boolean finished) throws IOException {
         if (!b.kindle || chapter < 0 || chapter >= b.count || offset < 0) return null;
         TxtPosition p = b.fixed(chapter) ? null : position(b, chapter, false);
+        return anchorLoaded(b,chapter,offset,finished,p);
+    }
+
+    static JSONObject anchorLoaded(Book b,int chapter,int offset,boolean finished,TxtPosition p) throws IOException {
         if (b.online!=null && p==null) return null;
         int bytes = p == null || offset == 0 ? 0 : p.bytes(offset);
         if (bytes < 0) return null;
@@ -615,19 +630,9 @@ final class Books {
 
     int[] locate(Book b, JSONObject anchor, boolean network) throws IOException {
         if (!b.kindle || anchor == null) return null;
-        String path = anchor.optString("chapter");
         String document = anchor.optString("document");
         if (!document.matches("[0-9a-f]{16}")) return null;
-        int chapter;
-        if(b.online!=null) chapter=b.online.index(path);
-        else {
-            if(!path.startsWith(b.id+"/")) return null;
-            try {
-                chapter = Integer.parseInt(path.substring(b.id.length() + 1));
-            } catch (NumberFormatException invalid) { return null; }
-            if (!path.equals(b.id + "/" + chapter)) return null;
-            chapter = b.logical(chapter);
-        }
+        int chapter=chapterIndex(b,b.id,anchor.optString("chapter"));
         if (chapter < 0) return null;
         Object value = anchor.opt("offset");
         if (!(value instanceof Integer || value instanceof Long)) return null;
@@ -636,6 +641,16 @@ final class Books {
         if (b.fixed(chapter) && bytes != 0) return null;
         TxtPosition p = b.fixed(chapter) ? null : position(b, chapter, network);
         return locateLoaded(b,chapter,anchor,p);
+    }
+
+    static int chapterIndex(Book b,String url,String path) throws IOException {
+        if(b!=null && b.online!=null) return b.online.index(path);
+        if(!path.startsWith(url+"/")) return -1;
+        try {
+            int n=Integer.parseInt(path.substring(url.length()+1));
+            if(n<0 || n==Integer.MAX_VALUE || !path.equals(url+"/"+n)) return -1;
+            return b==null?n:b.logical(n);
+        } catch(NumberFormatException bad) { return -1; }
     }
 
     // The foreground reader already owns the exact text that will be drawn.

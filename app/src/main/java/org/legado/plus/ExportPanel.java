@@ -36,7 +36,7 @@ import static org.legado.plus.Page.*;
  * never the old Activity, dialog, or a persistent document grant. */
 @SuppressWarnings("deprecation")
 public final class ExportPanel extends Fragment {
-    private enum Step { FORMAT, BUILD, READY, PICK, COPY, SAVED, STOPPED }
+    private enum Step { FORMAT, BUILD, READY, PICK, COPY, SEND, RECEIPT, SAVED, STOPPED }
     private static final String TAG="offline-export";
     private static final int CREATE=1;
     private final Handler main=new Handler(Looper.getMainLooper());
@@ -47,6 +47,9 @@ public final class ExportPanel extends Fragment {
     // A note selection stays in memory only, never in saved state or a temporary file.
     private record Selection(List<ReaderNotes.Item> rows,boolean markdown,String kind) {}
     private Selection selection;
+    private BoxNotes.Export deviceNotes;
+    private BoxClient destination;
+    private BoxBookTransfer.Key pending;
     private boolean notes;
     private Step step=Step.FORMAT;
     private long pickerStarted;
@@ -71,16 +74,33 @@ public final class ExportPanel extends Fragment {
     }
 
     private static boolean launch(Page page,Book book,Selection selection) {
+        return launch(page,book,selection,null,null);
+    }
+
+    static boolean deviceNotes(BoxReadingActivity page,BoxNotes.Export snapshot) {
+        return launch(page,null,null,snapshot,null);
+    }
+
+    static void sendToKindle(BoxReadingActivity page,Book book,String id) {
+        if(book.online!=null) launch(page,book,null,null,id);
+    }
+
+    private static boolean launch(Page page,Book book,Selection selection,BoxNotes.Export snapshot,String target) {
         FragmentManager fm=page.getFragmentManager();
         if(page.isFinishing() || page.isDestroyed() || fm.isStateSaved() ||
                 fm.findFragmentByTag(TAG)!=null) return false;
         ExportPanel panel=new ExportPanel();
         panel.selection=selection;
+        panel.deviceNotes=snapshot;
         Bundle args=new Bundle();
-        args.putBoolean("notes",selection!=null);
-        args.putString("id",book.id);
-        if(book.online!=null) args.putString("catalog",book.online.catalog);
-        args.putString("owner",DavAccount.get(page).id);
+        if(target!=null) args.putString("target",target);
+        args.putBoolean("notes",selection!=null || snapshot!=null);
+        if(snapshot!=null) args.putBoolean("deviceNotes",true);
+        else {
+            args.putString("id",book.id);
+            if(book.online!=null) args.putString("catalog",book.online.catalog);
+            args.putString("owner",DavAccount.get(page).id);
+        }
         panel.setArguments(args);
         fm.beginTransaction().add(panel,TAG).commit();
         return true;
@@ -90,10 +110,8 @@ public final class ExportPanel extends Fragment {
         super.onCreate(state);
         setRetainInstance(true);
         app=getActivity().getApplicationContext();
-        account=getArguments().getString("owner");
-        book=new Books(app).local(getArguments().getString("id"));
         notes=getArguments().getBoolean("notes");
-        if(notes) step=selection==null?Step.STOPPED:Step.READY;
+        if(notes) step=selection==null && deviceNotes==null?Step.STOPPED:Step.READY;
         if(state!=null) {
             // A recreated process has no trusted result. A pending SAF reply
             // must still be handled so its new, empty document can be removed.
@@ -102,6 +120,19 @@ public final class ExportPanel extends Fragment {
             if(pickerStarted>0) step=Step.PICK;
             notice="导出已中断，请重新导出";
         }
+        // Device exports are already in memory and independent of the phone's shelf and DAV account.
+        if(getArguments().getBoolean("deviceNotes")) return;
+        if(getArguments().containsKey("target")) {
+            // Never resume a transfer implicitly, or redirect it to the last selected Kindle.
+            destination=BoxClient.saved(app,getArguments().getString("target"));
+            if(destination==null || state!=null) {
+                step=Step.STOPPED;
+                notice=destination==null?"请重新连接 Kindle":"传书已中断，请先核对 Kindle 书架";
+                return;
+            }
+        }
+        account=getArguments().getString("owner");
+        book=new Books(app).local(getArguments().getString("id"));
         DavAccount.prefs(app).registerOnSharedPreferenceChangeListener(watch);
         if(!account.equals(DavAccount.get(app).id) || book==null ||
                 (book.online==null?!notes || getArguments().containsKey("catalog"):
@@ -114,6 +145,11 @@ public final class ExportPanel extends Fragment {
     }
     @Override public void onResume() { super.onResume(); render(); }
     @Override public void onPause() { detachViews(); super.onPause(); }
+    @Override public void onConfigurationChanged(android.content.res.Configuration config) {
+        super.onConfigurationChanged(config);
+        // The device screen handles rotation itself. Reflow without restarting the job.
+        if(destination!=null) render();
+    }
     @Override public void onDestroy() { dispose(); super.onDestroy(); }
 
     private void detachViews() {
@@ -129,6 +165,7 @@ public final class ExportPanel extends Fragment {
     private void invalidate() {
         if(revoked || closed) return;
         revoked=true;
+        if(destination!=null) destination.cancel();
         if(builder!=null) builder.interrupt();
         discard();
         if(step!=Step.PICK && step!=Step.COPY) failure("");
@@ -136,7 +173,8 @@ public final class ExportPanel extends Fragment {
     private void dispose() {
         if(closed) return;
         closed=true;
-        DavAccount.prefs(app).unregisterOnSharedPreferenceChangeListener(watch);
+        if(destination!=null) destination.cancel();
+        if(account!=null) DavAccount.prefs(app).unregisterOnSharedPreferenceChangeListener(watch);
         detachViews();
         if(builder!=null) builder.interrupt();
         // Once copying begins, only the writer owns the file and SAF cleanup.
@@ -162,7 +200,10 @@ public final class ExportPanel extends Fragment {
         if(p==null || p.isFinishing() || p.isDestroyed()) return;
         if(notes && step==Step.READY) { pick();return; }
         if(notes && (step==Step.STOPPED || step==Step.SAVED)) {
-            p.message(step==Step.SAVED?"已导出 "+selection.rows.size()+" 条阅读记录":notice);
+            if(step==Step.SAVED) {
+                int total=deviceNotes!=null?deviceNotes.rows().size():selection.rows.size();
+                p.message("已导出 "+total+" 条阅读记录");
+            } else p.message(notice);
             close();
             return;
         }
@@ -180,7 +221,9 @@ public final class ExportPanel extends Fragment {
         shell.setPadding(pad,pad,pad,pad);
         scroll.addView(shell,FULL,AUTO);
         dialog.setContentView(scroll);
-        TextView heading=p.label(notes?"导出笔记":step==Step.SAVED?"已保存":"导出书籍",20,INK,true);
+        String title=getArguments().containsKey("target")?"传书到 Kindle":
+                notes?"导出笔记":step==Step.SAVED?"已保存":"导出书籍";
+        TextView heading=p.label(title,20,INK,true);
         if(wide) {
             LinearLayout head=p.row(),columns=p.row();
             head.addView(heading);
@@ -202,7 +245,15 @@ public final class ExportPanel extends Fragment {
             }
             p.gap(shell,18);
         }
-        if(step==Step.BUILD || step==Step.COPY) {
+        if(destination!=null && step!=Step.STOPPED) {
+            if(wide) {
+                actions.addView(p.label("接收设备",13,SUB,false));
+                p.gap(actions,3);
+                actions.addView(p.line(destination.name,16,INK,true));
+            } else actions.addView(p.line("接收设备  ·  "+destination.name,15,SUB,false));
+            p.gap(actions,12);
+        }
+        if(step==Step.BUILD || step==Step.COPY || step==Step.SEND) {
             counter=p.label(count,15,GREEN,true);
             body.addView(counter);
             progress=new ProgressBar(p,null,android.R.attr.progressBarStyleHorizontal);
@@ -222,8 +273,10 @@ public final class ExportPanel extends Fragment {
             if(preview.unknown()>0)
                 detail(p,report,preview.unknown()+" 章未能核对"+(epub?"插图和":"")+"脚注",true);
             detail(p,report,preview.name()+"   ·   "+Formatter.formatFileSize(p,preview.file().length()),false);
+            if(destination!=null) detail(p,body,"独立导入，不含原书进度和笔记。收件箱同名文件会被替换。",false);
             if(!wide) p.gap(actions,18);
-            actions.addView(p.button("选择保存位置",true,this::pick),FULL,AUTO);
+            actions.addView(destination==null?p.button("选择保存位置",true,this::pick):
+                    p.button("发送到 Kindle",true,this::send),FULL,AUTO);
         } else if(step==Step.FORMAT) {
             LinearLayout formats=p.row();
             TextView rich=p.button("EPUB",epub,()->{ if(!epub) { epub=true; render(); } });
@@ -237,12 +290,19 @@ public final class ExportPanel extends Fragment {
             detail(p,body,"只整理已存章节，跳过未下载或损坏的正文。",false);
             if(!notice.isEmpty()) detail(p,body,notice,true);
             if(!wide) p.gap(actions,18);
-            actions.addView(p.button("开始导出",true,this::build),FULL,AUTO);
+            actions.addView(p.button(destination==null?"开始导出":"整理章节",true,this::build),FULL,AUTO);
         } else if(step==Step.STOPPED) body.addView(p.label(notice,15,INK,false));
+        else if(step==Step.RECEIPT) {
+            body.addView(p.label(notice,16,INK,true));
+            if(pending!=null) {
+                p.gap(actions,14);
+                actions.addView(p.button("重新核对",true,this::recheck),FULL,AUTO);
+            }
+        }
         else body.addView(p.label(epub?"EPUB 已保存到所选位置":"TXT 已保存到所选位置",15,GREEN,false));
         p.gap(actions,10);
-        boolean finished=step==Step.SAVED || step==Step.STOPPED;
-        actions.addView(p.button(finished?"完成":"取消",finished,this::close),FULL,AUTO);
+        boolean finished=step==Step.SAVED || step==Step.STOPPED || step==Step.RECEIPT;
+        actions.addView(p.button(finished?"完成":step==Step.SEND?"停止":"取消",finished && pending==null,this::close),FULL,AUTO);
         dialog.show();
         dialog.getWindow().setLayout(Math.min(width-p.dp(28),p.dp(wide?590:474)),AUTO);
     }
@@ -271,7 +331,7 @@ public final class ExportPanel extends Fragment {
             try {
                 ensureActive();
                 int[] last={-1};
-                prepared=OnlineExport.create(app,book,rich,checked->{
+                prepared=OnlineExport.create(app,book,rich,destination!=null,checked->{
                     int n=checked*100/book.count;
                     if(n!=last[0]) {
                         last[0]=n;
@@ -298,10 +358,60 @@ public final class ExportPanel extends Fragment {
         builder.start();
     }
 
+    private void send() {
+        if(closed || revoked || step!=Step.READY || destination==null) return;
+        Result file=preview;
+        preview=null;
+        transfer(()->{
+            try {
+                checkSource(file);
+                destination.reconnect();
+                checkSource(file);
+                try(FileInputStream in=new FileInputStream(file.file())) {
+                    return BoxBookTransfer.send(destination,in,file.file().length(),file.name(),file.bookUrl(),
+                            ()->checkSource(file),(value,label)->report(Step.SEND,value,label));
+                }
+            } finally {
+                file.file().delete();
+            }
+        });
+    }
+
+    private void recheck() {
+        if(closed || revoked || step!=Step.RECEIPT || pending==null) return;
+        BoxBookTransfer.Key key=pending;
+        transfer(()->BoxBookTransfer.check(destination,key));
+    }
+
+    private void transfer(java.util.concurrent.Callable<BoxBookTransfer.Result> job) {
+        step=Step.SEND; percent=0; count=pending==null?"正在连接 Kindle…":"正在核对设备书架…";
+        render();
+        builder=new Thread(()->{
+            BoxBookTransfer.Result receipt;
+            try {
+                receipt=job.call();
+            } catch(Exception error) {
+                receipt=new BoxBookTransfer.Result(error instanceof Online.Problem?
+                        error.getMessage():BoxClient.error(error));
+            }
+            BoxBookTransfer.Result result=receipt;
+            main.post(()->{
+                builder=null;
+                if(closed || revoked) return;
+                pending=result.pending();
+                notice=result.message();
+                step=Step.RECEIPT;
+                render();
+            });
+        },"box-send-book");
+        builder.start();
+    }
+
     private void pick() {
         if(step!=Step.READY || closed) return;
-        String type=notes?(selection.markdown?"text/markdown":"text/plain"):(epub?"application/epub+zip":"text/plain");
-        String name=notes?ReaderNotes.filename(book,selection.markdown):preview.name();
+        boolean markdown=deviceNotes!=null?deviceNotes.markdown():notes && selection.markdown;
+        String type=notes?(markdown?"text/markdown":"text/plain"):(epub?"application/epub+zip":"text/plain");
+        String name=deviceNotes!=null?deviceNotes.filename():notes?ReaderNotes.filename(book,markdown):preview.name();
         Intent intent=new Intent(Intent.ACTION_CREATE_DOCUMENT)
             .addCategory(Intent.CATEGORY_OPENABLE)
             .setType(type)
@@ -326,7 +436,7 @@ public final class ExportPanel extends Fragment {
         new Thread(()->copy(uri,file),"save-book").start();
     }
     private void ensureActive() throws IOException {
-        if(closed || revoked || !account.equals(DavAccount.get(app).id)) throw new InterruptedIOException();
+        if(closed || revoked || account!=null && !account.equals(DavAccount.get(app).id)) throw new InterruptedIOException();
     }
 
     // Some pickers offer an explicit "replace" flow. Never truncate a file,
@@ -348,6 +458,7 @@ public final class ExportPanel extends Fragment {
 
     private void checkSource(Result file) throws IOException {
         ensureActive();
+        if(deviceNotes!=null) return;
         if(!notes) {
             if(file==null) throw new Online.Problem("导出已中断，请重新导出");
             file.check(app);
@@ -405,7 +516,8 @@ public final class ExportPanel extends Fragment {
                 try(var out=new ParcelFileDescriptor.AutoCloseOutputStream(fd)) {
                     long length;
                     if(notes) {
-                        ReaderNotes.write(out,book,selection.rows,selection.markdown,selection.kind);
+                        if(deviceNotes!=null) deviceNotes.write(out);
+                        else ReaderNotes.write(out,book,selection.rows,selection.markdown,selection.kind);
                         length=out.getChannel().position();
                     } else length=writeBook(file,out);
                     out.flush();
