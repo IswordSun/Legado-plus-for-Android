@@ -60,17 +60,19 @@ public final class ReadingFrameTest {
         String wide = new String(new char[341]).replace('\0', '书') + "1";
         String special = new String(new char[1024]).replace('\0', '\\');
         if (!InputForm.valid(wide) || !InputForm.valid(special)) throw new AssertionError();
-        InputForm.seal(input, special, special);
+        InputForm.seal(input, special, special, false);
         for (String invalid : new String[]{"", "\t", "\u3000", "a\nb", "\u0000", "\ud800", wide + "2"}) {
             if (InputForm.valid(invalid)) throw new AssertionError();
-            try { InputForm.seal(input, "user", invalid); throw new AssertionError(); }
+            try { InputForm.seal(input, "user", invalid, false); throw new AssertionError(); }
             catch (IllegalArgumentException expected) {}
         }
-        try { InputForm.seal(read, "user", "test"); throw new AssertionError(); }
+        try { InputForm.seal(read, "user", "test", false); throw new AssertionError(); }
         catch (IllegalArgumentException expected) {}
-        byte[] fill = InputForm.seal(input, "书友📚", "\"\\a");
+        byte[] fill = InputForm.seal(input, "书友📚", "\"\\a", false);
         checkRequest(input.key, "input", fill,
                 "{\"op\":\"fill\",\"seq\":2,\"account\":\"书友📚\",\"password\":\"\\\"\\\\a\"}");
+        checkRequest(input.key, "input", InputForm.seal(input, "demo", "test", true),
+                "{\"op\":\"login\",\"seq\":2,\"account\":\"demo\",\"password\":\"test\"}");
         System.out.println("Reading/input frame isolation, responses and one-time form encoding passed");
     }
 }

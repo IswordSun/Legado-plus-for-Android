@@ -42,6 +42,9 @@ fi
 echo "8d8064c1636fdaef7189dd9055c7d59950a8940a12f2293956446ec3c109fd82  $zxing" | shasum -a 256 -c -
 cd "$build/$mode"
 work=$(mktemp -d "$PWD/check.XXXXXX")
+# Finished APKs live outside this per-run workspace. Failed checks also leave
+# large resource archives, so remove just the directory created above.
+trap 'rm -rf -- "$work"' EXIT
 mkdir -p "$work"/{classes,tests,java,dex}
 cp -R "$root/src/main/res" "$work/res"
 cp "$root/AndroidManifest.xml" "$work/"
@@ -91,12 +94,14 @@ javac -encoding UTF-8 --release 8 -cp "$work/classes:$android:$zxing" -d "$work/
 java -cp "$work/classes:$work/tests:$zxing" org.legado.companion.ScanDecoderTest ${frames[@]+"${frames[@]}"}
 java -cp "$work/classes:$work/tests:$zxing" org.legado.companion.PairingTest
 java -cp "$work/classes:$work/tests:$zxing" org.legado.companion.ReadingFrameTest
+java -cp "$work/classes:$work/tests:$zxing" org.legado.companion.ShelfReferenceTest
 if [[ -n "$plus" ]]; then
     javac -encoding UTF-8 --release 17 -cp "$work/classes" -d "$work/tests" "$plus/app/tests/ReadingClockTest.java" "$plus/app/tests/GroupDataTest.java" "$plus/app/tests/ChapterMatchTest.java" "$plus/app/tests/DavEndpointTest.java"
     java -cp "$work/classes:$work/tests" org.legado.plus.DavEndpointTest
-    javac -encoding UTF-8 --release 17 -cp "$work/classes" -d "$work/tests" "$plus/app/tests/BoxAddressTest.java" "$plus/app/tests/BoxNotesTest.java"
+    javac -encoding UTF-8 --release 17 -cp "$work/classes" -d "$work/tests" "$plus/app/tests/BoxAddressTest.java" "$plus/app/tests/BoxNotesTest.java" "$plus/app/tests/BoxShelfTest.java"
     java -cp "$work/classes:$work/tests" org.legado.plus.BoxAddressTest
     java -cp "$work/classes:$work/tests" org.legado.plus.BoxNotesTest
+    java -cp "$work/classes:$work/tests" org.legado.plus.BoxShelfTest
     java -cp "$work/classes:$work/tests" org.legado.plus.ReadingClockTest
     java -cp "$work/classes:$work/tests" org.legado.plus.GroupDataTest
     java -cp "$work/classes:$work/tests" org.legado.plus.ChapterMatchTest

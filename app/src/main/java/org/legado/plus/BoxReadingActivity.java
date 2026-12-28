@@ -7,7 +7,11 @@ import android.database.Cursor;
 import android.net.Uri;
 import android.os.Bundle;
 import android.provider.OpenableColumns;
+import android.text.InputFilter;
 import android.view.Gravity;
+import android.view.WindowManager;
+import android.view.inputmethod.EditorInfo;
+import android.widget.EditText;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
@@ -41,8 +45,9 @@ public final class BoxReadingActivity extends Page {
     private LinearLayout body;
     private TextView status;
     private BoxNotesView notes;
+    private BoxShelfView shelf;
     private LinearLayout header;
-    private boolean wideNotes;
+    private boolean wideTools;
     private boolean busy,remoteReady;
 
     @Override protected void onCreate(Bundle state) {
@@ -60,6 +65,7 @@ public final class BoxReadingActivity extends Page {
         title.setGravity(Gravity.CENTER);
         add(bar,title,0,AUTO,1);
         if(mode==NOTES) tool(bar,"search","搜索笔记",()->{ if(notes!=null && !busy) notes.search(); });
+        if(mode==SHELF) tool(bar,"search","搜索设备书架",()->{ if(shelf!=null && !busy) shelf.search(); });
         tool(bar,"refresh","重新加载",this::load);
         root.addView(bar);
         rule(root);
@@ -70,21 +76,21 @@ public final class BoxReadingActivity extends Page {
         body=column();
         body.setPadding(dp(18),dp(14),dp(18),dp(10));
         add(root,body,FULL,0,1);
-        layoutNotes();
+        layoutTools();
         load();
     }
 
     @Override public void onConfigurationChanged(android.content.res.Configuration config) {
         super.onConfigurationChanged(config);
-        layoutNotes();
+        layoutTools();
     }
 
-    private void layoutNotes() {
-        if(mode!=NOTES || header==null) return;
+    private void layoutTools() {
+        if((mode!=NOTES && mode!=SHELF) || header==null) return;
         android.content.res.Configuration c=getResources().getConfiguration();
         boolean wide=c.screenWidthDp>=540 && c.screenHeightDp<460;
-        if(wide==wideNotes) return;
-        wideNotes=wide;
+        if(wide==wideTools) return;
+        wideTools=wide;
         ((ViewGroup)status.getParent()).removeView(status);
         status.setMaxLines(wide?1:2);
         status.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -95,6 +101,7 @@ public final class BoxReadingActivity extends Page {
         header.setPadding(dp(6),dp(wide?0:7),dp(6),dp(wide?0:7));
         body.setPadding(dp(18),dp(wide?5:14),dp(18),dp(wide?0:10));
         if(notes!=null) notes.resize(wide);
+        if(shelf!=null) shelf.resize(wide);
     }
 
     @Override protected void onDestroy() {
@@ -109,11 +116,19 @@ public final class BoxReadingActivity extends Page {
         return !busy && notes==view && !isFinishing() && !isDestroyed();
     }
 
+    boolean canUse(BoxShelfView view) {
+        return !busy && shelf==view && !isFinishing() && !isDestroyed();
+    }
+
     void info(String text) {
         status.setText(text.isEmpty()?device.name:device.name+"  ·  "+text);
     }
 
     private void run(String text,Work work) {
+        run(text,work,false);
+    }
+
+    private void run(String text,Work work,boolean refreshing) {
         if(busy) return;
         busy=true;
         info(text);
@@ -134,8 +149,11 @@ public final class BoxReadingActivity extends Page {
                     if(error instanceof BoxClient.PairAgain) {
                         remoteReady=false;
                         notes=null;
+                        shelf=null;
                         body.removeAllViews();
                         body.addView(button("返回重新连接",false,this::finish));
+                    } else if(shelf!=null && refreshing) {
+                        shelf.refreshFailed();
                     } else if(notes!=null) {
                         notes.refreshFailed();
                     } else if(body.getChildCount()==0) body.addView(button("重试",false,this::load));
@@ -147,7 +165,7 @@ public final class BoxReadingActivity extends Page {
     private void load() {
         if(busy) return;
         remoteReady=false;
-        if(notes==null) body.removeAllViews();
+        if(notes==null && shelf==null) body.removeAllViews();
         run("正在连接…",()->{
             device.reconnect();
             switch(mode) {
@@ -173,24 +191,29 @@ public final class BoxReadingActivity extends Page {
                             "shelf/annotations?id="+java.net.URLEncoder.encode(requested,"UTF-8");
                     BoxNotes snapshot=new BoxNotes(device.get(endpoint),requested);
                     return ()->{
-                        if(notes==null) notes=new BoxNotesView(this,body,wideNotes);
+                        if(notes==null) notes=new BoxNotesView(this,body,wideTools);
                         notes.show(snapshot);
                     };
+                case SHELF:
+                    BoxShelf data=new BoxShelf(this,books,device.get("shelf"));
+                    return ()->{
+                        shelf=new BoxShelfView(this,body,wideTools,data,shelf);
+                        shelf.render(false);
+                    };
                 default:
-                    String path=mode==SHELF?"shelf":"sources";
-                    JSONArray items=device.get(path).optJSONArray("items");
+                    JSONArray items=device.get("sources").optJSONArray("items");
                     return ()->catalog(items==null?new JSONArray():items);
             }
-        });
+        },true);
     }
 
-    private interface Item { View make(int position); }
+    interface Item { View make(int position); }
 
-    private void list(int count,String empty,Item item) {
+    ListView list(int count,String empty,Item item) {
         if(count==0) {
             gap(body,20);
             body.addView(label(empty,15,SUB,false));
-            return;
+            return null;
         }
         ListView list=new ListView(this);
         list.setDivider(null);
@@ -201,9 +224,14 @@ public final class BoxReadingActivity extends Page {
             public View getView(int i,View old,ViewGroup parent) { return item.make(i); }
         });
         add(body,list,FULL,0,1);
+        return list;
     }
 
     View entry(String title,String detail,String tag,Runnable click) {
+        return entry(title,detail,tag,"",click);
+    }
+
+    View entry(String title,String detail,String tag,String progress,Runnable click) {
         LinearLayout cell=column();
         LinearLayout row=row();
         row.setPadding(0,dp(15),0,dp(15));
@@ -221,60 +249,100 @@ public final class BoxReadingActivity extends Page {
         }
         add(row,lines,0,AUTO,1);
         gap(row,12);
-        row.addView(label(tag,14,GREEN,true));
+        if(progress.isEmpty()) row.addView(label(tag,14,GREEN,true));
+        else {
+            LinearLayout state=column();
+            state.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+            state.addView(label(tag,14,GREEN,true),AUTO,AUTO);
+            gap(state,5);
+            state.addView(label(progress,13,SUB,false),AUTO,AUTO);
+            row.addView(state,AUTO,AUTO);
+        }
         cell.addView(row);
         rule(cell);
         if(click!=null) action(cell,null,click);
         return cell;
     }
 
+    void searchDialog(String title,String hint,String query,java.util.function.Consumer<String> submit) {
+        EditText input=new EditText(this);
+        input.setSingleLine();
+        input.setHint(hint);
+        input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(128)});
+        input.setText(query);
+        input.selectAll();
+        input.setImeOptions(EditorInfo.IME_ACTION_SEARCH | EditorInfo.IME_FLAG_NO_EXTRACT_UI
+                | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+        LinearLayout field=column();
+        field.setPadding(dp(20),dp(8),dp(20),0);
+        field.addView(input);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle(title).setView(field)
+                .setPositiveButton("搜索",(d,i)->submit.accept(input.getText().toString().trim()))
+                .setNegativeButton("取消",null).create();
+        input.setOnEditorActionListener((v,id,event)->{
+            if(id!=EditorInfo.IME_ACTION_SEARCH) return false;
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+            return true;
+        });
+        input.requestFocus();
+        dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+        dialog.show();
+    }
+
     private void catalog(JSONArray items) {
-        if(mode==SOURCES) {
-            body.addView(button("合并书源文件",false,this::pick));
-            gap(body,10);
-        }
-        info(items.length()+(mode==SHELF?" 本":" 个"));
-        list(items.length(),mode==SHELF?"设备书架为空":"暂无书源",i->{
+        body.addView(button("合并书源文件",false,this::pick));
+        gap(body,10);
+        info(items.length()+" 个");
+        list(items.length(),"暂无书源",i->{
             JSONObject item=items.optJSONObject(i);
             if(item==null) return label("无法读取此条目",14,SUB,false);
-            String name=item.optString("name");
-            if(mode==SOURCES) return entry(name,item.optString("group"),item.optBoolean("enabled")?"已启用":"已停用",null);
-            String author=item.optString("author"), chapter=item.optString("chapterTitle");
-            String detail=author+(author.isEmpty() || chapter.isEmpty()?"":"  ·  ")+chapter;
-            String progress=item.optBoolean("finished")?"已读完":item.optInt("progressPct")+"%";
-            String url=item.optString("bookUrl");
-            boolean original=url.matches("local://[0-9a-f]{64}");
-            return entry(name,detail,progress+"  ›",()->{
-                // Match the exact file when tapped, including a just-completed transfer.
-                // A title or the device's approximate percentage cannot identify a position.
-                String owner=DavAccount.get(this).id;
-                boolean hidden=original && CloudShelf.journal(this,owner).getBoolean("hidden:"+CloudShelf.id(url),false);
-                boolean onPhone=original && !hidden && books.local(url)!=null;
-                String intro=item.optString("intro").trim();
-                String summary=detail+(detail.isEmpty()?"":"\n")+"Kindle  ·  "+progress;
-                if(!intro.isEmpty()) summary+="\n\n"+intro;
-                if(onPhone) summary+="\n\n手机已有这本书，按手机书架的进度打开。跨端进度由 WebDAV 同步。";
-                else if(hidden) summary+="\n\n这本书已从手机书架移出。";
-                AlertDialog.Builder dialog=new AlertDialog.Builder(this).setTitle(name)
-                        .setMessage(summary)
-                        .setNegativeButton("关闭",null);
-                String id=item.optString("id");
-                if(!id.isEmpty()) dialog.setNeutralButton("本书笔记",(d,n)->
-                        startActivity(new Intent(this,BoxReadingActivity.class).putExtra("id",device.id)
-                                .putExtra("mode",NOTES).putExtra("bookId",id)));
-                if(onPhone) dialog.setPositiveButton("在手机阅读",(d,n)->{
-                    setResult(RESULT_OK,new Intent().putExtra("original",url).putExtra("owner",owner));
-                    finish();
-                });
-                else if(original && !hidden && item.optBoolean("hasLocalFile"))
-                    dialog.setPositiveButton("下载到手机",(d,n)->run("正在下载…",()->{
-                    device.reconnect();
-                    device.receive(books,item);
-                    return ()->info("已保存到手机书架");
-                }));
-                dialog.show();
-            });
+            return entry(item.optString("name"),item.optString("group"),item.optBoolean("enabled")?"已启用":"已停用",null);
         });
+    }
+
+    private BoxShelf.Access current(String owner,BoxShelf.Book book) {
+        if(!owner.equals(DavAccount.get(this).id)) return null;
+        return BoxShelf.access(books,CloudShelf.journal(this,owner),book);
+    }
+
+    void bookDetails(String owner,BoxShelf.Row row) {
+        BoxShelf.Book book=row.book();
+        BoxShelf.Access state=current(owner,book);
+        if(state==null) { finish(); return; }
+        if(state!=row.access()) shelf.update(book.url(),state);
+        String detail=book.detail();
+        String summary=detail+(detail.isEmpty()?"":"\n")+"Kindle  ·  "+book.progress();
+        if(!book.intro().isEmpty()) summary+="\n\n"+book.intro();
+        switch(state) {
+            case PHONE -> summary+="\n\n手机已有这本书，按手机书架的进度打开。跨端进度由 WebDAV 同步。";
+            case REMOVED -> summary+="\n\n这本书已从手机书架移出。";
+            case CLOUD -> summary+="\n\n这本书仅在云端，可通过 WebDAV 同步到手机。";
+            case RECORD -> summary+="\n\n工具箱未提供可供校验和下载的原书。";
+            case DOWNLOAD -> { }
+        }
+        AlertDialog.Builder dialog=new AlertDialog.Builder(this).setTitle(book.name())
+                .setMessage(summary).setNegativeButton("关闭",null);
+        if(!book.id().isEmpty()) dialog.setNeutralButton("本书笔记",(d,n)->
+                startActivity(new Intent(this,BoxReadingActivity.class).putExtra("id",device.id)
+                        .putExtra("mode",NOTES).putExtra("bookId",book.id())));
+        if(state==BoxShelf.Access.PHONE) dialog.setPositiveButton("在手机阅读",(d,n)->{
+            if(current(owner,book)!=BoxShelf.Access.PHONE) { info("手机书架已变动，请重新选择"); return; }
+            setResult(RESULT_OK,new Intent().putExtra("original",book.url()).putExtra("owner",owner));
+            finish();
+        });
+        if(state==BoxShelf.Access.DOWNLOAD) dialog.setPositiveButton("下载到手机",(d,n)->run("正在下载…",()->{
+            device.reconnect();
+            BoxShelf.Access before=current(owner,book);
+            if(before!=BoxShelf.Access.DOWNLOAD) throw new BoxClient.Problem("手机书架已变动，请重新选择");
+            device.receive(books,book);
+            BoxShelf.Access after=current(owner,book);
+            return ()->{
+                if(after==null) { finish(); return; }
+                shelf.update(book.url(),after);
+                info(after==BoxShelf.Access.PHONE?"已保存到手机书架":"手机书架已变动，请重新选择");
+            };
+        }));
+        dialog.show();
     }
 
     private void statistics(JSONObject data) {

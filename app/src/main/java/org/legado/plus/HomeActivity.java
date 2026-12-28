@@ -860,7 +860,7 @@ public final class HomeActivity extends Page {
             sources=new SourceManager(this,null);
             refresh();
         });
-        option("scan","书源助手","辅助授权、手机填表与伴读",()->assistant(null));
+        option("scan","书源助手","用手机登录，Kindle 独立搜书、阅读和下载",()->assistant(null));
     }
 
     @Override public void onRequestPermissionsResult(int request,String[] permissions,int[] grants) {
@@ -875,7 +875,7 @@ public final class HomeActivity extends Page {
     private void kindle() {
         devices.render(body);
         heading("书源助手");
-        option("scan","扫描配对码","手机填表、网页授权与伴读",()->assistant("SCAN"));
+        option("scan","扫描配对码","登录 Kindle 书源，也可辅助授权或伴读",()->assistant("SCAN"));
         option("grid","手动配对","输入书源登录页的地址和 8 位访问码",()->assistant("MANUAL"));
         heading("跨端同步");
         int pending=0;

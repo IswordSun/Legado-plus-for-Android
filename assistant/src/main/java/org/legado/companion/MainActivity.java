@@ -44,7 +44,7 @@ public final class MainActivity extends Activity {
     private ReadingSession keyboard;
     private EditText account, password;
     private final Runnable expire = () -> finishPage("配对已过期", "请在 Kindle 上重新打开辅助授权，再扫描新的二维码。");
-    private final Runnable expireInput = () -> finishPage("填表已过期", "请在 Kindle 上重新打开手机填表，再扫描新的二维码。");
+    private final Runnable expireInput = () -> finishPage("配对已过期", "请在 Kindle 上重新打开手机登录，再扫描新的二维码。");
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -164,7 +164,7 @@ public final class MainActivity extends Activity {
         art.setBackground(box(0xffe8efe7,0));
         add(art,192,32);
         text("连接 Kindle",30,INK,24,true);
-        text("两台设备连接同一可信 Wi-Fi。打开 Kindle 书源登录表单，选择「手机填表」。网页登录可选「安卓助手」「辅助授权」或「手机伴读」。",16,MUTED,10,false);
+        text("连接同一可信 Wi-Fi。在 Kindle 上打开书源登录页，选择「手机登录」后扫码。登录成功后，Kindle 可独立搜书、在线阅读和下载。",16,MUTED,10,false);
         action("扫描配对码",true,v -> startActivityForResult(new Intent(this,ScanActivity.class),SCAN));
         action("手动输入地址和访问码",false,v -> manual(null));
         text("只扫描自己手中 Kindle 的配对码。访问码仅用于辅助授权。",14,MUTED,22,false);
@@ -252,7 +252,7 @@ public final class MainActivity extends Activity {
                 });
             } catch (Exception failed) {
                 ui.post(() -> {
-                    if (id==generation) finishPage("未能配对","请核对 Wi-Fi，重新打开「手机填表」再扫码。");
+                    if (id==generation) finishPage("未能配对","请核对 Wi-Fi，重新打开「手机登录」再扫码。");
                 });
             }
         });
@@ -261,18 +261,19 @@ public final class MainActivity extends Activity {
     private void showKeyboard(Pairing pair,ReadingSession session,int id) {
         header();
         ui.postDelayed(expireInput,165000);
-        text("手机填表",27,INK,22,true);
+        text(session.loginAvailable ? "登录 Kindle 书源" : "手机填表",27,INK,22,true);
         TextView label=text(session.source,21,GREEN,18,true);
         label.setTextDirection(View.TEXT_DIRECTION_LTR);
         text("书源版本  " + session.revision,15,MUTED,4,false);
-        text("请与手中 Kindle 核对书源名和版本。账号和密码将加密传给该 Kindle，确认登录后由此第三方书源处理。请只填写你信任的书源。",15,MUTED,14,false);
+        text("请核对 Kindle 上的书源名和版本，只登录信任的书源。账号和密码将加密传给这台 Kindle，" +
+                (session.loginAvailable ? "由 Kindle 立即提交给该书源。" : "等你在 Kindle 上确认后提交。"),15,MUTED,14,false);
         // Room for one extra code point, so a long paste cannot silently become
         // a different, valid 1024-byte password before the UTF-8 length check.
         account=input("账号","请输入书源账号",InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS,1026);
         password=input("密码","请输入书源密码",InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD,1026);
         account.setImeOptions(EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING | EditorInfo.IME_ACTION_NEXT);
         password.setImeOptions(EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING | EditorInfo.IME_ACTION_DONE);
-        Button fill=action("填入 Kindle",true,v -> {
+        Button fill=action(session.loginAvailable ? "登录到 Kindle" : "填入 Kindle",true,v -> {
             if (id != generation || account == null) return;
             for (EditText field : new EditText[]{account,password}) {
                 if (!InputForm.valid(field.getText())) {
@@ -283,7 +284,7 @@ public final class MainActivity extends Activity {
             }
             final byte[] sealed;
             try {
-                sealed=InputForm.seal(pair,account.getText(),password.getText());
+                sealed=InputForm.seal(pair,account.getText(),password.getText(),session.loginAvailable);
             } catch (Exception failed) {
                 finishPage("未能填写","请重新配对后重试。");
                 return;
@@ -291,17 +292,25 @@ public final class MainActivity extends Activity {
             clearFields();
             ui.removeCallbacks(expireInput);
             checking=true;
-            waiting("正在填入 Kindle…");
+            waiting(session.loginAvailable ? "正在等待书源验证…" : "正在填入 Kindle…");
             io.execute(() -> {
                 try {
-                    session.fill(sealed);
+                    String result=session.submit(sealed);
                     ui.post(() -> {
-                        if (id==generation) finishPage("请在 Kindle 上确认登录","手机已断开。登录成功后，可直接用 Kindle 搜书和阅读。");
+                        if (id!=generation) return;
+                        if (!session.loginAvailable) finishPage("请在 Kindle 上确认登录","手机已断开。登录成功后，可直接用 Kindle 搜书和阅读。");
+                        else if ("verified".equals(result)) finishPage("Kindle 已登录","现在可以关掉手机，直接在 Kindle 上搜书、在线阅读或下载。");
+                        else if ("continueOnKindle".equals(result)) finishPage("请在 Kindle 上继续验证",
+                                "书源还需要你确认。手机已断开，可关闭此页。请按 Kindle 屏幕上的提示操作，无需重新配对。");
+                        else if ("unverified".equals(result)) finishPage("未能登录","请在 Kindle 上检查书源提示和账号，再重新配对。");
+                        else finishPage("未确认登录结果","请在 Kindle 上查看书源状态，或完成后续验证。");
                     });
                 } catch (Exception failed) {
                     ui.post(() -> {
-                        if (id==generation) finishPage("未收到回执","请先检查 Kindle 登录表单。若仍为空，请重新配对。");
+                        if (id==generation) finishPage("未收到回执","请在 Kindle 上查看书源状态，确认未登录后再配对。");
                     });
+                } finally {
+                    java.util.Arrays.fill(sealed,(byte)0);
                 }
             });
         });

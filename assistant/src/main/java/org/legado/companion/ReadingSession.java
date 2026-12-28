@@ -27,6 +27,7 @@ final class ReadingSession {
     private Network network;
     private int sequence;
     private boolean connected;
+    boolean shelfAvailable, loginAvailable;
     String host, target, source, revision;
 
     ReadingSession(Pairing pair) {
@@ -40,7 +41,8 @@ final class ReadingSession {
         JSONObject reply = request("start", null);
         connected = true;
         if (pair.input) {
-            if (reply.length() != 4 || !(reply.get("source") instanceof String) ||
+            loginAvailable = Boolean.TRUE.equals(reply.opt("login"));
+            if (reply.length() != (loginAvailable ? 5 : 4) || !(reply.get("source") instanceof String) ||
                     !(reply.get("revision") instanceof String)) throw new IOException();
             source = reply.getString("source");
             revision = reply.getString("revision");
@@ -49,6 +51,8 @@ final class ReadingSession {
         }
         host = reply.getString("host");
         target = Browser.webTarget(Pairing.checkTarget(reply.getString("url"), host, Browser.LAB));
+        shelfAvailable = reply.optInt("shelfVersion") == 1 && (Browser.LAB ||
+                "fanqienovel.com".equals(host) || "www.fanqienovel.com".equals(host));
     }
 
     void send(String title, String text) throws Exception {
@@ -61,11 +65,20 @@ final class ReadingSession {
         request("ping", null);
     }
 
-    void fill(byte[] sealed) throws Exception {
+    void share(org.json.JSONArray books) throws Exception {
+        if (!connected || pair.input || !shelfAvailable || books.length()<1 || books.length()>8)
+            throw new IllegalStateException();
+        connected=false;
+        request("shelf", new JSONObject().put("books",books));
+    }
+
+    String submit(byte[] sealed) throws Exception {
         if (!pair.input || !connected || sequence != 1) throw new IllegalStateException();
         connected = false; // Never retry or send a stop after the one-shot fill.
         sequence++;
-        if (exchange(sealed).length() != 2) throw new IOException();
+        JSONObject reply = exchange(sealed);
+        if (reply.length() != (loginAvailable ? 3 : 2)) throw new IOException();
+        return loginAvailable ? reply.getString("result") : "filled";
     }
 
     void close() {
@@ -94,10 +107,11 @@ final class ReadingSession {
         try {
             http.setRequestMethod("POST");
             http.setConnectTimeout(4000);
-            http.setReadTimeout(6000);
+            http.setReadTimeout(loginAvailable && sequence == 2 ? 35000 : 6000);
             http.setUseCaches(false);
             http.setInstanceFollowRedirects(false);
             http.setRequestProperty("Origin", pair.endpoint);
+            if (pair.input && sequence == 1) http.setRequestProperty("X-Kindle-Login", "1");
             http.setRequestProperty("Content-Type", "application/octet-stream");
             http.setDoOutput(true);
             http.setFixedLengthStreamingMode(data.length);

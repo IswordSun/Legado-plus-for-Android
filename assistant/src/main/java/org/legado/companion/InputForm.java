@@ -42,13 +42,13 @@ final class InputForm {
 
     /** Encrypt directly from the two UI edit buffers. No immutable password String or
      *  plaintext login data is handed to the background queue. */
-    static byte[] seal(Pairing pair, CharSequence account, CharSequence password)
+    static byte[] seal(Pairing pair, CharSequence account, CharSequence password, boolean login)
             throws GeneralSecurityException {
         if (!pair.input || !valid(account) || !valid(password)) throw new IllegalArgumentException();
         CharBuffer form = CharBuffer.allocate(2 * 2048 + 128);
         ByteBuffer bytes = ByteBuffer.allocate(form.capacity());
         try {
-            form.put("{\"op\":\"fill\",\"seq\":2,\"account\":\"");
+            form.put("{\"op\":\"").put(login ? "login" : "fill").put("\",\"seq\":2,\"account\":\"");
             append(form, account);
             form.put("\",\"password\":\"");
             append(form, password);

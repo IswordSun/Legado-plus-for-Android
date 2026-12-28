@@ -2,15 +2,11 @@
 package org.legado.plus;
 
 import android.app.AlertDialog;
-import android.text.InputFilter;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
-import android.view.WindowManager;
-import android.view.inputmethod.EditorInfo;
 import android.widget.BaseAdapter;
-import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.TextView;
@@ -153,30 +149,11 @@ final class BoxNotesView {
 
     void search() {
         if (!host.canUse(this)) return;
-        EditText input = new EditText(host);
-        input.setSingleLine();
-        input.setHint("书名、作者、章节、摘录或笔记");
-        input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(128)});
-        input.setText(query);
-        input.selectAll();
-        input.setImeOptions(EditorInfo.IME_ACTION_SEARCH | EditorInfo.IME_FLAG_NO_EXTRACT_UI
-                | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
-        int pad = host.dp(20);
-        LinearLayout field = host.column();
-        field.setPadding(pad, host.dp(8), pad, 0);
-        field.addView(input);
-        AlertDialog dialog = new AlertDialog.Builder(host).setTitle("搜索笔记")
-                .setView(field)
-                .setPositiveButton("搜索", (d, i) -> { query = input.getText().toString().trim(); render(); })
-                .setNegativeButton("取消", null).create();
-        input.setOnEditorActionListener((v, id, event) -> {
-            if (id != EditorInfo.IME_ACTION_SEARCH) return false;
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
-            return true;
+        host.searchDialog("搜索笔记","书名、作者、章节、摘录或笔记",query,value->{
+            if (!host.canUse(this)) return;
+            query=value;
+            render();
         });
-        input.requestFocus();
-        dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
-        dialog.show();
     }
 
     private void detail(BoxNotes.Item item) {

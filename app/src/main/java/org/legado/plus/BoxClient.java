@@ -233,10 +233,10 @@ final class BoxClient {
 
     interface Progress { void update(long bytes); }
 
-    void receive(Books books,JSONObject book) throws Exception {
-        String url=book.getString("bookUrl");
+    void receive(Books books,BoxShelf.Book book) throws Exception {
+        String url=book.url();
         if(!url.matches("local://[0-9a-f]{64}")) throw new Problem("缺少原书校验信息，无法下载");
-        HttpURLConnection http=open("shelf/download?id="+URLEncoder.encode(book.getString("id"),"UTF-8"));
+        HttpURLConnection http=open("shelf/download?id="+URLEncoder.encode(book.id(),"UTF-8"));
         try {
             http.setReadTimeout(60000);
             int code=http.getResponseCode();
@@ -248,7 +248,7 @@ final class BoxClient {
             if(!match.find()) throw new Problem("这本书的格式暂不支持下载");
             String type=match.group(1).toLowerCase(java.util.Locale.ROOT);
             try(InputStream in=http.getInputStream()) {
-                books.addCloud(in,url,book.getString("name"),book.optString("author"),false,type);
+                books.addCloud(in,url,book.name(),book.author(),false,type);
             } catch(IOException invalid) { throw new Problem("下载中断或原书校验失败，未导入书架"); }
         } finally { pending=null; http.disconnect(); }
     }

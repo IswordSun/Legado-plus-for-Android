@@ -27,6 +27,7 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import org.json.JSONObject;
+import org.json.JSONArray;
 
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
@@ -45,7 +46,7 @@ public final class ReadingActivity extends Activity {
     private volatile boolean ended;
     private LinearLayout page;
     private TextView status;
-    private Button send;
+    private Button send, sync;
     private WebView web;
     private String origin, extraction;
     private int document;
@@ -124,10 +125,12 @@ public final class ReadingActivity extends Activity {
         content.setPadding(dp(6), dp(24), dp(6), dp(20));
         scroll.addView(content, -1, -2);
         page.addView(scroll, -1, -1);
-        label(content, "手机伴读", 27, true);
+        label(content, session.shelfAvailable ? "同步书目与伴读" : "手机伴读", 27, true);
         label(content, "请先与 Kindle 核对网站", 16, false);
         label(content, session.host, 19, true).setTextDirection(View.TEXT_DIRECTION_LTR);
-        label(content, "用手机登录并打开章节。每次确认后，只向这台 Kindle 发送本章标题和正文，登录状态留在手机。", 16, false);
+        label(content, session.shelfAvailable ?
+                "登录后打开书架或章节，点「同步书目」。只发送选定的书名、书号和章节编号。Kindle 会用自己的书源从章首接着读，登录状态留在手机。" :
+                "用手机登录并打开章节。每次确认后，只向这台 Kindle 发送本章标题和正文，登录状态留在手机。", 16, false);
         label(content, "切换应用或锁屏会结束伴读。如需退出账号，请在网站内操作。", 15, false);
         CheckBox awake = new CheckBox(this);
         awake.setText("伴读时保持手机亮屏（最多一小时）");
@@ -167,7 +170,16 @@ public final class ReadingActivity extends Activity {
         actions.setPadding(dp(8), 0, dp(8), dp(6));
         page.addView(actions, -1, -2);
         action(actions, "停止辅助", false, this::stop);
-        send = action(actions, "发送本章", true, this::extract);
+        send = action(actions, "发送本章", !session.shelfAvailable, this::extract);
+        if (session.shelfAvailable) {
+            sync = action(actions, "同步书目", true, this::chooseBooks);
+            for (int i=0; i<actions.getChildCount(); i++) {
+                Button b = (Button)actions.getChildAt(i);
+                b.setPadding(dp(2),0,dp(2),0);
+                b.setAutoSizeTextTypeUniformWithConfiguration(11,16,1,android.util.TypedValue.COMPLEX_UNIT_SP);
+                b.setSingleLine();
+            }
+        }
         Uri target = Uri.parse(session.target);
         origin = target.getEncodedAuthority();
         WebSettings settings = web.getSettings();
@@ -199,8 +211,9 @@ public final class ReadingActivity extends Activity {
                     fail("网站已跳转到其他地址，伴读已停止");
                     return;
                 }
-                status.setText("打开章节后，预览并发送正文");
+                status.setText(session.shelfAvailable?"打开书架或章节，点「同步书目」":"打开章节后，预览并发送正文");
                 send.setEnabled(!sending);
+                if (sync!=null) sync.setEnabled(!sending);
             }
             @Override public boolean onRenderProcessGone(WebView v, RenderProcessGoneDetail detail) {
                 fail("网页组件已关闭");
@@ -245,6 +258,148 @@ public final class ReadingActivity extends Activity {
     private boolean allowed(Uri uri, boolean main) {
         return "https".equals(uri.getScheme()) &&
                 ((!main && !Browser.LAB) || origin.equals(uri.getEncodedAuthority()));
+    }
+
+    private boolean samePage(int id, String url) {
+        return !ended && web!=null && document==id && url!=null && url.equals(web.getUrl())
+                && allowed(Uri.parse(url),true);
+    }
+
+    private void chooseBooks() {
+        if (web==null || sending || preview!=null || !send.isEnabled()) return;
+        final int id=document;
+        String url=web.getUrl();
+        if (!samePage(id,url)) return;
+        String script;
+        try (InputStream input=getResources().openRawResource(R.raw.visible_shelf);
+             Scanner code=new Scanner(input,"UTF-8")) {
+            script=code.useDelimiter("\\A").next();
+        } catch (Exception ignored) {status.setText("无法打开书目选择器");return;}
+        sync.setEnabled(false);
+        send.setEnabled(false);
+        web.evaluateJavascript(script, raw -> {
+            if (ended || id!=document) return;
+            sync.setEnabled(true);
+            send.setEnabled(true);
+            if (!samePage(id,url)) return;
+            try {
+                if (raw==null || raw.length()>32768) throw new IllegalArgumentException();
+                JSONArray found=new JSONArray(raw);
+                JSONArray choices=new JSONArray();
+                java.util.Set<String> ids=new java.util.HashSet<>();
+                for (int i=0; i<found.length() && i<64; i++) {
+                    JSONObject row=found.getJSONObject(i);
+                    String title=row.getString("title").trim(), book=row.getString("bookId");
+                    String chapter=row.getString("chapterId");
+                    if (!ShelfReference.validTitle(title) ||
+                            !book.matches("[0-9]{1,24}") || !chapter.matches("[0-9]{0,24}") || !ids.add(book)) continue;
+                    choices.put(new JSONObject().put("title",title).put("bookId",book).put("chapterId",chapter));
+                }
+                if (choices.length()==0) {
+                    status.setText("未找到书目，可打开详情页或补填链接");
+                    enterBook(id,url);
+                    return;
+                }
+                select(choices,id,url);
+            } catch (Exception invalid) {status.setText("无法读取书目，请等网页加载完成后重试");}
+        });
+    }
+
+    private EditText bookField(LinearLayout fields, String hint, boolean isLink) {
+        EditText value=new EditText(this);
+        value.setSingleLine();
+        value.setHint(hint);
+        value.setTextSize(15);
+        value.setInputType(InputType.TYPE_CLASS_TEXT | (isLink ? InputType.TYPE_TEXT_VARIATION_URI :
+                InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS));
+        value.setSaveEnabled(false);
+        value.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
+        value.setFilters(new InputFilter[]{new InputFilter.LengthFilter(isLink?2048:192)});
+        fields.addView(value,-1,-2);
+        return value;
+    }
+
+    // Some account pages have no public shelf. Never load the supplied links,
+    // transfer query strings, or guess the chapter from the order of a list.
+    private void enterBook(int id, String url) {
+        if (!samePage(id,url) || sending) return;
+        ScrollView scroll=new ScrollView(this);
+        LinearLayout fields=new LinearLayout(this);
+        fields.setOrientation(LinearLayout.VERTICAL);
+        fields.setPadding(dp(20),dp(10),dp(20),dp(4));
+        scroll.addView(fields,-1,-2);
+        EditText title=bookField(fields,"完整书名",false);
+        EditText detail=bookField(fields,"书籍详情链接",true);
+        EditText reader=bookField(fields,"读到的章节链接（选填）",true);
+        String book=ShelfReference.id(url,origin,false), chapter=ShelfReference.id(url,origin,true);
+        if (!book.isEmpty()) detail.setText("https://"+origin+"/page/"+book);
+        if (!chapter.isEmpty()) reader.setText("https://"+origin+"/reader/"+chapter);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("补填书目")
+                .setMessage("使用 "+origin+" 的链接。只提取书号和章节编号，留空章节只同步书目。")
+                .setView(scroll).setNegativeButton("取消",null).setPositiveButton("核对书目",null).create();
+        preview=dialog;
+        dialog.setOnDismissListener(d->{if (preview==dialog) preview=null;});
+        dialog.show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+            if (!samePage(id,url) || sending) {dialog.dismiss();return;}
+            String name=title.getText().toString().trim();
+            String key=ShelfReference.id(detail.getText().toString(),origin,false);
+            String link=reader.getText().toString().trim();
+            String position=ShelfReference.id(link,origin,true);
+            if (!ShelfReference.validTitle(name)) {title.setError("请填写完整书名");return;}
+            if (key.isEmpty()) {detail.setError("请使用本站的 /page/书号 链接");return;}
+            if (!link.isEmpty() && position.isEmpty()) {reader.setError("请使用本站的 /reader/章节号 链接");return;}
+            try {
+                JSONObject row=new JSONObject().put("title",name).put("bookId",key).put("chapterId",position);
+                dialog.dismiss();
+                select(new JSONArray().put(row),id,url);
+            } catch (org.json.JSONException invalid) {title.setError("请检查书名");}
+        });
+    }
+
+    private void select(JSONArray choices,int id,String url) {
+        int n=choices.length();
+        String[] labels=new String[n];
+        boolean[] checked=new boolean[n];
+        for (int i=0;i<n;i++) {
+            JSONObject book=choices.optJSONObject(i);
+            String chapter=book.optString("chapterId");
+            String key=book.optString("bookId");
+            labels[i]=book.optString("title")+"\n书号尾号 "+key.substring(Math.max(0,key.length()-5))
+                    +(chapter.isEmpty()?"  ·  仅书目":"  ·  含章节位置");
+            checked[i]=n==1;
+        }
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("选择书目 · 最多 8 本")
+                .setMultiChoiceItems(labels,checked,(d,i,on)->checked[i]=on)
+                .setNeutralButton("补填链接",(d,i)->enterBook(id,url))
+                .setPositiveButton("发送到 Kindle",null).setNegativeButton("取消",null).create();
+        preview=dialog;
+        dialog.setOnDismissListener(d->{if (preview==dialog) preview=null;});
+        dialog.show();
+        Button ok=dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        ok.setAllCaps(false);
+        ok.setFilterTouchesWhenObscured(true);
+        ok.setOnClickListener(v->{
+            if (!samePage(id,url) || sending) {dialog.dismiss();return;}
+            JSONArray selected=new JSONArray();
+            for (int i=0;i<n;i++) if (checked[i]) selected.put(choices.optJSONObject(i));
+            if (selected.length()<1 || selected.length()>8) {
+                dialog.setTitle("请选择 1 至 8 本书");
+                return;
+            }
+            dialog.dismiss();
+            sending=true;
+            sync.setEnabled(false);
+            send.setEnabled(false);
+            status.setText("正在发送书目…");
+            run(()->session.share(selected),()->{
+                release();
+                page.removeAllViews();
+                label("请在 Kindle 上确认",24,true);
+                label("已发送 "+selected.length()+" 本书的书目信息。现在可以关闭手机。Kindle 会用自己的书源核对章节，无法读取的书会单独提示。",16,false);
+                action(page,"完成",true,this::finish);
+            });
+        });
     }
 
     private void extract() {
@@ -317,6 +472,10 @@ public final class ReadingActivity extends Activity {
     }
 
     private void heartbeat() {
+        if (sending) {
+            ui.postDelayed(this::heartbeat, 10000);
+            return;
+        }
         run(session::ping, () -> ui.postDelayed(this::heartbeat, 10000));
     }
 
@@ -325,7 +484,7 @@ public final class ReadingActivity extends Activity {
         release();
         page.removeAllViews();
         label(message, 21, true);
-        label("请在 Kindle 重新打开手机伴读，再扫描新的配对码。", 16, false);
+        label("请检查 Kindle 是否已收到，再决定是否重新扫码。", 16, false);
         action(page, "返回首页", true, this::finish);
     }
 
