@@ -16,7 +16,7 @@
 // definitions and soft wraps. This is also the text hashed by the Kindle.
 #include <stdarg.h>
 enum { PROJECTION_LIMIT = 8 * 1024 * 1024, IMAGE_LIMIT = 64 };
-typedef struct { FILE *out; size_t bytes; int failed, first; } projection;
+typedef struct { FILE *out; unsigned char *buffer; size_t bytes; int failed, first; } projection;
 typedef struct { char target[2048], file[4096]; } image_path;
 typedef struct { image_path paths[IMAGE_LIMIT]; size_t count; } image_table;
 
@@ -33,8 +33,10 @@ static int image_entry(const char *json, size_t length, void *context) {
 
 static void output(projection *p, const char *s, size_t length) {
     if (p->failed) return;
-    if (length > PROJECTION_LIMIT - p->bytes || fwrite(s, 1, length, p->out) != length) p->failed = 1;
-    else p->bytes += length;
+    if (length > PROJECTION_LIMIT - p->bytes) { p->failed = 1; return; }
+    if (p->buffer) memcpy(p->buffer + p->bytes, s, length);
+    else if (fwrite(s, 1, length, p->out) != length) { p->failed = 1; return; }
+    p->bytes += length;
 }
 
 static void emit(projection *p, const char *fmt, ...) __attribute__((format(printf,2,3)));
@@ -113,7 +115,13 @@ static void resources(projection *p, const kl_epub *e, const image_table *images
     begin_array(p, "images");
     for (size_t i = 0; i < d->resource_count; ++i) {
         const kl_core_document_resource *r = &d->resources[i];
-        if (r->kind != KL_CORE_RESOURCE_IMAGE || !r->target) continue;
+        if (r->kind != KL_CORE_RESOURCE_IMAGE) continue;
+        // Search excludes placeholder text even if the image is absent.
+        if (p->buffer) {
+            if (span(p, d, r->start, r->end)) emit(p, "}");
+            continue;
+        }
+        if (!r->target) continue;
         for (size_t j = 0; images && j < images->count; ++j) {
             const image_path *img = &images->paths[j];
             if (strcmp(img->target, r->target)) continue;
@@ -125,6 +133,7 @@ static void resources(projection *p, const kl_epub *e, const image_table *images
         }
     }
     emit(p, "]");
+    if (p->buffer) return;
     begin_array(p, "links");
     for (size_t i = 0; i < d->resource_count; ++i) {
         const kl_core_document_resource *r = &d->resources[i];
@@ -212,11 +221,10 @@ static int save_projection(const char *dest, const kl_epub *e, const kl_book_not
     return rc;
 }
 
-__attribute__((visibility("default")))
-int kl_android_project(const char *json, size_t length, const char *title, const char *dest) {
+static int project(const char *json, size_t length, const char *title, const char *dest, unsigned char *scan) {
     int ok;
     char format[16];
-    if (!json || !length || length > KL_RESPONSE_LIMIT || !dest || !*dest ||
+    if (!json || !length || length > KL_RESPONSE_LIMIT ||
         kl_core_json_validate_object(json, length) ||
         (kl_core_json_has(json, length, "ok") && (kl_core_json_bool(json, length, "ok", &ok) || !ok)) ||
         kl_core_json_str(json, length, "result.format", format, sizeof(format)) || strcmp(format, "epub")) return -1;
@@ -228,12 +236,20 @@ int kl_android_project(const char *json, size_t length, const char *title, const
     char *html = take_encoded_content(&worker, &n);
     int rc = -1;
     if (!html || load_document(&epub, &worker, html, n, title, 0)) goto cleanup;
-    if (epub.document.resource_count && kl_core_json_has(json, length, "result.images")) {
+    if (!scan && epub.document.resource_count && kl_core_json_has(json, length, "result.images")) {
         images = calloc(1, sizeof(*images));
         if (!images || kl_core_json_array_view(json, length, "result.images", image_entry, images)) goto cleanup;
     }
     kl_book_take_epub_notes(&worker, &epub.document, &notes);
-    rc = save_projection(dest, &epub, &notes, images);
+    if (scan) {
+        projection p = {.buffer = scan};
+        emit(&p, "{\"text\":");
+        quoted(&p, epub.document.text);
+        resources(&p, &epub, NULL);
+        footnotes(&p, &epub, &notes);
+        emit(&p, "}");
+        if (!p.failed) rc = (int)p.bytes;
+    } else rc = save_projection(dest, &epub, &notes, images);
 cleanup:
     kl_book_notes_close(&notes);
     clear_links(&epub);
@@ -243,4 +259,18 @@ cleanup:
     free(images);
     free(html);
     return rc;
+}
+
+__attribute__((visibility("default")))
+int kl_android_project(const char *json, size_t length, const char *title, const char *dest) {
+    if (!dest || !*dest) return -1;
+    return project(json, length, title, dest, NULL);
+}
+
+// Return the size of a single in-memory JSON reply. Never resolve resource
+// paths, open images or publish a rendering-cache entry for a text search.
+__attribute__((visibility("default")))
+int kl_android_search(const char *json, size_t length, unsigned char *out, size_t capacity) {
+    if (!out || capacity < PROJECTION_LIMIT) return -1;
+    return project(json, length, "", NULL, out);
 }

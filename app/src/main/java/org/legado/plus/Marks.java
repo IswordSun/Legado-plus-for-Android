@@ -73,7 +73,7 @@ final class Marks {
         return at<0 || text.indexOf(quote,at+1)>=0 ? -1 : at;
     }
 
-    private static SharedPreferences store(Context c) {
+    static SharedPreferences store(Context c) {
         return c.getSharedPreferences("annotations-v1",Context.MODE_PRIVATE);
     }
 
@@ -100,14 +100,62 @@ final class Marks {
 
     static synchronized void remove(Context c,String url,Entry entry) throws JSONException {
         JSONObject state=read(c,url);
-        state.getJSONObject("marks").remove(entry.revision);
+        JSONObject live=state.getJSONObject("marks");
+        requireCurrent(live,entry);
+        live.remove(entry.revision);
         // Leave the observed revision in place until the server confirms its tombstone.
         store(c).edit().putString(url,state.toString()).apply();
     }
 
+    private static JSONObject requireCurrent(JSONObject live,Entry entry) throws JSONException {
+        JSONObject original=live.optJSONObject(entry.revision);
+        if(original==null || !entry.revision.equals(revision(original)))
+            throw new JSONException("批注已变更");
+        return original;
+    }
+
+    static void verifySelection(Context c,String url,List<ReaderNotes.Item> rows) throws JSONException {
+        JSONObject live=read(c,url).getJSONObject("marks");
+        for(ReaderNotes.Item row:rows) requireCurrent(live,row.entry());
+    }
+
+    // Keep the anchor and any compatibility fields exactly as they were.
+    // The next sync retires the observed revision and publishes the new one.
+    static synchronized void edit(Context c,String url,Entry entry,String note) throws JSONException {
+        check(!entry.bookmark());
+        JSONObject state=read(c,url),live=state.getJSONObject("marks");
+        JSONObject original=requireCurrent(live,entry);
+        if(note.equals(entry.note)) return;
+        replaceNote(url,live,entry.revision,original,note);
+        store(c).edit().putString(url,state.toString()).apply();
+    }
+
+    private static void replaceNote(String url,JSONObject live,String key,JSONObject original,String note)
+            throws JSONException {
+        JSONObject replacement=new JSONObject(original.toString()).put("note",note)
+                .put("syncNonce",UUID.randomUUID().toString().replace("-",""));
+        validate(replacement,url.startsWith("cloud://")?null:url);
+        live.remove(key);
+        live.put(revision(replacement),replacement);
+        checkSize(live);
+    }
+
+    // The chapter may have moved since the mark was made. Match the same
+    // visible range as displayMarks, including its relocation checks.
+    static Entry selection(List<Entry> entries,TxtPosition p,int from,int to) throws JSONException {
+        Entry found=null;
+        String quote=p.body.substring(from,to);
+        for(Entry e:entries) {
+            if(e.bookmark() || !e.quote.equals(quote) || e.locate(p)!=from) continue;
+            if(found!=null) throw new JSONException("该选区有多条批注");
+            found=e;
+        }
+        return found;
+    }
+
     static synchronized boolean add(Context c,String url,TxtPosition p,int from,int to,String note)
             throws JSONException {
-        if(from<0 || to<from || to>p.body.length() || !p.chapter.startsWith(url+"/"))
+        if(from<0 || to<from || to>p.body.length() || !url.equals(p.owner))
             throw new JSONException("无效位置");
         int start=p.bytes(from),end=p.bytes(to);
         if(start<0 || end<start) throw new JSONException("无效位置");
@@ -117,13 +165,22 @@ final class Marks {
                 .put("start",start).put("end",end).put("quote",quote).put("note",note)
                 .put("before",p.before(start)).put("after",p.after(start+size(quote)))
                 .put("uniqueQuote",!quote.isEmpty() && unique(p.raw,quote)>=0).put("syncNonce",nonce);
-        validate(mark,url);
+        validate(mark,url.startsWith("cloud://")?null:url);
         JSONObject state=read(c,url),live=state.getJSONObject("marks");
         for(Iterator<String> it=live.keys();it.hasNext();) {
-            JSONObject other=live.getJSONObject(it.next());
-            if(p.chapter.equals(other.optString("chapter")) && p.document.equals(other.optString("document"))
-                    && other.optInt("start")==start && other.optInt("end")==end
-                    && note.equals(other.optString("note"))) return false;
+            String key=it.next();
+            JSONObject other=live.getJSONObject(key);
+            if(!p.chapter.equals(other.optString("chapter"))) continue;
+            if(start==end) {
+                if(p.document.equals(other.optString("document")) &&
+                        other.optInt("start")==start && other.optInt("end")==end) return false;
+            } else if(other.optInt("start")!=other.optInt("end") && quote.equals(other.optString("quote"))
+                    && new Entry(key,other).locate(p)==from) {
+                // Existing highlights are edited by revision. A sync may
+                // have put one here while a new draft was open.
+                if(note.isEmpty() || note.equals(other.optString("note"))) return false;
+                throw new JSONException("批注已变更");
+            }
         }
         check(live.length()<LIMIT);
         live.put(revision(mark),mark);
@@ -218,19 +275,31 @@ final class Marks {
     static boolean merge(Context c,String account,JSONObject remote) throws Exception {
         validateDomain(remote);
         List<Books.Book> books=new Books(c).list();
+        // Include synced online titles before the first chapter has been loaded.
+        // A manual exchange must make their notes available without another DAV read.
+        for(Books.Book candidate:CloudShelf.available(c,new ArrayList<>(books),false))
+            if(candidate.cloud && candidate.id.startsWith("cloud://")) books.add(candidate);
         synchronized(Marks.class) {
             JSONObject cloud=remote.getJSONObject("books");
             SharedPreferences.Editor edits=store(c).edit();
             boolean changed=false,dirty=false;
             for(Books.Book b:books) {
-                if(b.cloud || !b.kindle || !b.id.matches(LOCAL)) continue;
-                String id=Wire.bindingId(b.id);
+                if(!b.cloud && !b.kindle) continue;
+                String id=CloudShelf.id(b.id);
+                if(b.cloud && !cloud.has(id)) continue;
                 JSONObject state=read(c,b.id),live=state.getJSONObject("marks");
                 if(live.length()==0 && !cloud.has(id) && !state.has("observed")) continue;
-                validateRevisions(live,b.id,false);
+                validateRevisions(live,b.id.startsWith("local://")?b.id:null,false);
                 JSONObject row=cloud.optJSONObject(id);
-                if(row==null) row=new JSONObject().put("binding",Wire.binding(b.id)).put("marks",new JSONObject());
-                else check(b.id.equals(row.getJSONObject("binding").getString("bookUrl")));
+                if(row==null) row=new JSONObject().put("binding",b.binding()).put("marks",new JSONObject());
+                else if(b.cloud) {
+                    // validateDomain already matched the source + URL to this ID.
+                    check(!"local-book".equals(row.getJSONObject("binding").getString("source")));
+                } else {
+                    JSONObject identity=b.binding(), stored=row.getJSONObject("binding");
+                    check(identity.getString("bookUrl").equals(stored.getString("bookUrl")) &&
+                            identity.getString("source").equals(stored.getString("source")));
+                }
                 JSONObject target=row.getJSONObject("marks");
                 String old=state.toString();
                 if(reconcile(state,account,target)) {

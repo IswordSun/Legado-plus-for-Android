@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! Isolated, offline publication worker. The app owns the input directory;
-//! the only arguments crossing the process boundary are local identifiers.
+//! Offline worker. Online responses use pipes; no URL or selector goes on the command line.
 use base64::engine::general_purpose::STANDARD as BASE64;
 use md5::{Digest, Md5};
 use serde_json::{json, Value};
@@ -13,8 +12,11 @@ use std::{
 };
 include!(concat!(env!("OUT_DIR"), "/modules.rs"));
 
+mod dictionary;
 mod fonts;
 mod layout;
+mod online;
+mod search;
 
 const MAX_RESPONSE: usize = 4 * 1024 * 1024;
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
@@ -73,9 +75,23 @@ fn import(dir: &Path, format: &str, url: &str, title: &str) -> Result<()> {
     if pages.as_array().is_some_and(|a| !a.is_empty()) {
         meta["fixed"] = pages;
     }
+    // Both native EPUB and converted MOBI/AZW3 have a bounded OPF reader.
+    // Optional metadata must not cause a large but valid index to be rejected.
+    if let Ok(Some(value)) = epub::description(&dir.join("book.epub")) {
+        let intro = online::intro(&value);
+        if !intro.is_empty() {
+            meta["intro"] = Value::String(intro);
+        }
+    }
     let index = book.index_bytes()?;
-    if index.len() > MAX_RESPONSE || !fits_response(&meta)? {
+    if index.len() > MAX_RESPONSE {
         return Err("large index".into());
+    }
+    if !fits_response(&meta)? {
+        let dropped = meta.as_object_mut().and_then(|m| m.remove("intro"));
+        if dropped.is_none() || !fits_response(&meta)? {
+            return Err("large index".into());
+        }
     }
     fs::write(dir.join("epub.json"), index)?;
     sync::save(&dir.join("meta.json"), &meta)?;
@@ -126,6 +142,14 @@ fn page(dir: &Path, index: usize, view: layout::Viewport) -> Result<()> {
 fn run() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     match args.as_slice() {
+        [op, dir, filename] if op == "dictionary" => {
+            if let Err(code) = dictionary::run(Path::new(dir), filename) {
+                std::process::exit(code);
+            }
+            Ok(())
+        }
+        [op, dir] if op == "search" => search::run(Path::new(dir)),
+        [op] if op == "online" => Ok(online::run()?),
         [op, dir, format, url, title] if op == "import" => {
             import(Path::new(dir), format, url, title)
         }
@@ -142,5 +166,65 @@ fn main() {
     if let Err(error) = run() {
         eprintln!("reader: {error}");
         std::process::exit(1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use zip::{write::SimpleFileOptions, CompressionMethod, ZipWriter};
+
+    #[test]
+    fn description_is_local_plain_text_and_does_not_change_the_reading_index() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let make = |description: &str| -> Result<()> {
+            let mut zip = ZipWriter::new(File::create(root.join("book.epub"))?);
+            let opf = format!(
+                r#"<package xmlns:dc="http://purl.org/dc/elements/1.1/">
+                  <metadata><dc:title>来信</dc:title>{description}</metadata>
+                  <manifest><item id="a" href="a.xhtml" media-type="application/xhtml+xml"/></manifest>
+                  <spine><itemref idref="a"/></spine></package>"#
+            );
+            let options =
+                SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+            for (name, value) in [
+                ("mimetype", "application/epub+zip"),
+                (
+                    "META-INF/container.xml",
+                    r#"<container><rootfiles><rootfile full-path="story.opf"/></rootfiles></container>"#,
+                ),
+                ("story.opf", opf.as_str()),
+                ("a.xhtml", "<html><body><p>正文。</p></body></html>"),
+            ] {
+                zip.start_file(name, options)?;
+                zip.write_all(value.as_bytes())?;
+            }
+            zip.finish()?;
+            import(root, "epub", "local://example", "fallback")
+        };
+        let meta = || -> Result<Value> {
+            Ok(serde_json::from_reader(File::open(
+                root.join("meta.json"),
+            )?)?)
+        };
+        make("")?;
+        assert!(meta()?.get("intro").is_none());
+        let original = fs::read(root.join("epub.json"))?;
+        make(
+            r#"<dc:description><![CDATA[<p>简介：春&nbsp;潮</p><script>hidden</script><p>夜航</p>]]></dc:description>"#,
+        )?;
+        assert_eq!(meta()?["intro"], "春 潮\n夜航");
+        assert_eq!(fs::read(root.join("epub.json"))?, original);
+        Ok(())
+    }
+
+    #[test]
+    fn introduction_is_bounded_and_preserves_unicode() {
+        assert_eq!(online::intro("\u{202e}简介:\t风\u{7}\u{feff}景"), "风景");
+        assert_eq!(online::intro("<iframe>hidden</iframe><style>x</style>"), "");
+        assert_eq!(online::intro(&"🌊".repeat(10000)), "🌊".repeat(512));
+        assert_eq!(online::intro(&"风".repeat(10000)), "风".repeat(682));
     }
 }

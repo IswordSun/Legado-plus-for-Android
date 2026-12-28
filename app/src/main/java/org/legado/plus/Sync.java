@@ -19,15 +19,20 @@ final class Sync {
     private static final ExecutorService FILES=Executors.newSingleThreadExecutor();
     private static final ExecutorService COVERS=Executors.newSingleThreadExecutor();
     private static final AtomicBoolean coverPending=new AtomicBoolean();
-    private static void thumbnails(Context c,Dav dav,DavAccount account) {
-        if(!account.library || !coverPending.compareAndSet(false,true)) return;
-        COVERS.execute(()->{
+    private static CompletableFuture<String> thumbnails(Context c,DavAccount account,boolean manual) {
+        if(!account.library || (!manual && !coverPending.compareAndSet(false,true)))
+            return CompletableFuture.completedFuture("");
+        return CompletableFuture.supplyAsync(()->{
+            // Allow a trailing pass if a user changes a cover while its old version is uploading.
+            if(!manual) coverPending.set(false);
             try {
-                if(account.id.equals(DavAccount.get(c).id)) CloudCovers.refresh(c,account.id,dav);
-            } catch(Exception unavailable) {
-                // Cover failures do not invalidate the reading data. Retry on the next exchange.
-            } finally { coverPending.set(false); }
-        });
+                return new CoverSync(c,account.id,new Dav(account)).run();
+            } catch(Exception unavailable) { return CoverSync.RETRY; }
+        },COVERS);
+    }
+    static void previewReady(Context c,String account) {
+        DavAccount current=DavAccount.get(c);
+        if(current.auto && account.equals(current.id)) thumbnails(c,current,false);
     }
     private static boolean lastFailed;
     private static void originals(Context c,CloudShelf shelf,DavAccount account) {
@@ -66,25 +71,35 @@ final class Sync {
             }
         });
     }
+    static synchronized String readingId() { return reading; }
     static synchronized boolean active(String url) { return reading.equals(url); }
+    static synchronized void release(String id) {
+        if(active(id)) reading="";
+    }
     static synchronized void reading(Context c,String id,boolean visible) {
         if(visible) { reading=id; cold.remove(id); }
         else {
-            if(active(id)) reading="";
+            release(id);
             request(c);
         }
     }
     static synchronized void saved(Context c,Book book,int chapter,int offset,boolean finished) {
         if(!book.kindle) return;
-        String id=Wire.bindingId(book.id);
         SharedPreferences p=CloudShelf.journal(c,DavAccount.get(c).id);
+        SharedPreferences.Editor update=p.edit();
+        stage(p,update,book,chapter,offset,finished);
+        update.apply();
+    }
+    static void stage(SharedPreferences p,SharedPreferences.Editor update,Book book,int chapter,int offset,boolean finished) {
+        String id=CloudShelf.id(book.id);
         try {
             String seen=p.getString("seen:"+id,null);
             JSONArray base=new JSONArray();
             if(seen!=null) base.put(seen);
             JSONObject dirty=new JSONObject().put("chapter",chapter).put("offset",offset)
                     .put("finished",finished).put("base",base);
-            p.edit().putString("dirty:"+id,dirty.toString()).apply();
+            if(book.online!=null) dirty.put("chapterUrl",book.online.loadedLink(chapter));
+            update.putString("dirty:"+id,dirty.toString());
         } catch(JSONException impossible) { throw new IllegalStateException(impossible); }
     }
     static void resolve(Context c,String id,JSONObject positions,String selected) throws JSONException {
@@ -107,13 +122,14 @@ final class Sync {
         synchronized(Sync.class) { cold.remove(book.id); }
         Context app=c.getApplicationContext();
         DavAccount account=DavAccount.get(c);
-        if(!book.cloud && (!book.kindle || !account.auto || account.id.isEmpty())) {
+        if(!book.cloud && (!book.kindle || (!account.auto && book.online==null) || account.id.isEmpty())) {
             done.complete(book,"",true);
             return;
         }
         AtomicBoolean delivered=new AtomicBoolean();
         if(!book.cloud) main.postDelayed(()->{
-            if(delivered.compareAndSet(false,true)) done.complete(book,"",true);
+            if(delivered.compareAndSet(false,true)) done.complete(book,
+                    book.online!=null && account.auto && account.library?"云端响应较慢，先用上次保存的进度":"",true);
         },1200);
         IO.execute(()->{
             if(delivered.get()) return;
@@ -122,11 +138,12 @@ final class Sync {
             try {
                 if(!account.id.equals(DavAccount.get(app).id)) throw new Dav.Problem("同步账号已更改");
                 Dav dav=new Dav(account);
+                CloudShelf shelf=new CloudShelf(app,account,dav);
                 if(book.cloud) {
-                    copy=dav.fetch(new Books(app),book);
-                    CloudShelf.journal(app,account.id).edit().remove("seen:"+Wire.bindingId(book.id)).apply();
+                    copy=book.id.startsWith("cloud://") ? shelf.fetchOnline(book) : dav.fetch(new Books(app),book);
+                    CloudShelf.journal(app,account.id).edit().remove("seen:"+CloudShelf.id(book.id)).apply();
                 }
-                if(account.auto) new CloudShelf(app,account,dav).resume(copy);
+                if(account.auto || copy.online!=null) shelf.resume(copy);
             } catch(Exception e) { message=failure(e); }
             Book ready=copy;
             String status=message;
@@ -140,12 +157,12 @@ final class Sync {
         Context app=c.getApplicationContext();
         IO.execute(()->run(app,done));
     }
-    static void configure(Context c,String url,String user,String secret,boolean auto,boolean library,boolean annotations,Done done) {
+    static void configure(Context c,String url,String user,String secret,boolean auto,boolean library,boolean annotations,boolean stats,boolean groups,boolean sources,Done done) {
         Context app=c.getApplicationContext();
         IO.execute(()->{
             try {
                 boolean first=DavAccount.get(app).id.isEmpty();
-                DavAccount.save(app,url,user,secret,auto,library,annotations);
+                DavAccount.save(app,url,user,secret,auto,library,annotations,stats,groups,sources);
                 if(first) adoptOffline(app);
             } catch(Exception e) {
                 main.post(()->done.complete(null,e instanceof IllegalArgumentException ?
@@ -160,20 +177,25 @@ final class Sync {
         SharedPreferences old=CloudShelf.journal(c,"");
         SharedPreferences p=CloudShelf.journal(c,DavAccount.get(c).id);
         SharedPreferences.Editor dst=p.edit();
-        for(String key:old.getAll().keySet()) if(key.startsWith("dirty:") && !p.contains(key))
-            dst.putString(key,old.getString(key,null));
+        for(String key:old.getAll().keySet()) {
+            if(p.contains(key)) continue;
+            if(key.startsWith(EditionSync.REV)) dst.putLong(key,old.getLong(key,1));
+            else if(key.startsWith("dirty:") || key.startsWith("edition:") || key.startsWith("chosen:"))
+                dst.putString(key,old.getString(key,null));
+        }
         dst.apply();
         old.edit().clear().apply();
     }
     static void disconnect(Context c,Runnable done) {
         Context app=c.getApplicationContext();
         IO.execute(()->{
-            DavAccount.prefs(app).edit().clear().apply();
+            DavAccount.clear(app);
             main.post(done);
         });
     }
 
     private static void run(Context c,Done done) {
+        CompletableFuture<String> covers=CompletableFuture.completedFuture("");
         DavAccount account=DavAccount.get(c);
         String message;
         boolean ok=false;
@@ -182,13 +204,47 @@ final class Sync {
             Dav dav=new Dav(account);
 
             CloudShelf shelf=new CloudShelf(c,account,dav);
-            shelf.exchange();
-            thumbnails(c,dav,account);
+            // Statistics have their own ETag and do not depend on the library,
+            // annotations or an original file transfer succeeding.
+            Exception shelfError=null;
+            String statsError=null,groupError=null;
+            try { shelf.exchange(); }
+            catch(Exception e) { shelfError=e; }
+            int sourceConflicts=0;
+            if(account.groups || account.sources) try {
+                sourceConflicts=ShelfGroups.exchange(c,account,dav);
+            } catch(Exception e) {
+                String detail=e instanceof JSONException?"云端文件格式不兼容，已保留原记录":
+                        e instanceof IllegalArgumentException?"请检查分组数量和名称":failure(e);
+                String domain=account.sources?(account.groups?"书架分组和书源":"书源规则"):"书架分组";
+                groupError=domain+"未同步 · "+detail;
+            }
+            if(account.stats) try {
+                ReadingStats.exchange(c,account,dav);
+            } catch(Exception error) {
+                String problem=error instanceof Dav.Problem ? error.getMessage() :
+                        error instanceof JSONException ? "统计文件格式不兼容，已保留原记录" : failure(error);
+                statsError="阅读统计未同步 · "+problem;
+            }
+            if(shelfError!=null) throw shelfError;
+            // Bind offline images only after an enabled domain has confirmed this account.
+            boolean connected=account.library || account.annotations ||
+                    ((account.groups || account.sources) && groupError==null) || (account.stats && statsError==null);
+            if(connected) try {
+                CloudCovers.adoptOffline(c);
+                covers=thumbnails(c,account,done!=null);
+            } catch(java.io.IOException unavailable) {
+                covers=CompletableFuture.completedFuture(CoverSync.RETRY);
+            }
             if(done==null) originals(c,shelf,account);
             else try { shelf.publish(); } catch(Exception e) {
-                throw new Dav.Problem("阅读记录已同步，原书上传未完成 · "+failure(e));
+                throw new Dav.Problem((statsError==null?"阅读记录已同步":"阅读统计未同步")+"，原书上传未完成 · "+failure(e));
             }
+            if(groupError!=null) throw new Dav.Problem(groupError+(statsError==null?"":"；"+statsError));
+            if(statsError!=null) throw new Dav.Problem(statsError);
             message="已同步 · "+DateFormat.format("MM-dd HH:mm",System.currentTimeMillis());
+            if(sourceConflicts>0) message+=" · "+sourceConflicts+" 个书源有冲突，已保留云端规则";
+            if(shelf.editionsFailed) message+=" · 换源记录未同步，已保留本机选择";
             if(shelf.unresolved>0) message+=" · "+shelf.unresolved+" 本进度待选择";
             if(shelf.unlocated>0) message+=" · "+shelf.unlocated+" 本无法定位，已保留原进度";
             ok=true;
@@ -200,11 +256,19 @@ final class Sync {
         if(done!=null) {
             String status=message;
             boolean success=ok;
-            main.post(()->done.complete(null,status,success));
+            // Manual sync reports cover completion without blocking the reader's DAV queue.
+            covers.thenAccept(summary->{
+                boolean partial=success && !summary.isEmpty();
+                String result=partial?status+" · "+summary:status;
+                if(partial && account.id.equals(DavAccount.get(c).id) &&
+                        status.equals(DavAccount.prefs(c).getString("status","")))
+                    DavAccount.prefs(c).edit().putString("status",result).apply();
+                main.post(()->done.complete(null,result,success));
+            });
         }
     }
     static String failure(Exception e) {
-        if(e instanceof Dav.Problem || e instanceof Publication.Problem) return e.getMessage();
+        if(e instanceof Dav.Problem || e instanceof Online.Problem || e instanceof Publication.Problem) return e.getMessage();
         if(e instanceof JSONException) return "同步文件格式不兼容，已保留本机数据";
         if(e instanceof javax.net.ssl.SSLException) return "无法验证 WebDAV 安全连接";
         if(e instanceof java.security.GeneralSecurityException) return "设备密钥不可用，请重新填写密码";

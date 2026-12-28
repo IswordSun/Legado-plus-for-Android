@@ -19,6 +19,8 @@ import org.json.JSONObject;
 /** Layout needs only dimensions. Decode visible pictures serially, with a per-reader memory budget. */
 final class ReaderImages {
     private final ExecutorService queue=Executors.newSingleThreadExecutor();
+    private final ExecutorService network=Executors.newSingleThreadExecutor();
+    private java.util.concurrent.Future<?> current;
     private final int budget=(int)Math.min(18L<<20,Runtime.getRuntime().maxMemory()/10);
     private final LruCache<String,Bitmap> cache=new LruCache<String,Bitmap>(budget) {
         @Override protected int sizeOf(String path,Bitmap bitmap) {return bitmap.getAllocationByteCount();}
@@ -27,6 +29,7 @@ final class ReaderImages {
     private volatile boolean closed;
 
     ReaderImages(TextView view) {prose=view;}
+    float density() {return prose.getResources().getDisplayMetrics().density;}
 
     private String privatePath(String name) {
         if(name.isEmpty() || !new File(name).isAbsolute()) return "";
@@ -37,7 +40,25 @@ final class ReaderImages {
         } catch(IOException invalid) { return ""; }
     }
 
+    void cancelDownload() {
+        if(current!=null) current.cancel(true);
+        current=null;
+    }
+
+    void download(Runnable job) {
+        cancelDownload();
+        if(!closed) current=network.submit(job);
+    }
+
+    // A changed type size may require different image bounds. Read the
+    // finished cache on the same queue, leaving the active transfer alone.
+    void afterDownload(Runnable job) {
+        if(!closed) network.execute(job);
+    }
+
     void close() {
+        cancelDownload();
+        network.shutdownNow();
         closed=true;
         queue.shutdownNow();
         cache.evictAll();
@@ -50,9 +71,14 @@ final class ReaderImages {
         private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);
         private final Rect bounds=new Rect();
         private boolean pending,failed;
+        ReplacementSpan attached=this;
 
         Picture(JSONObject data,int available,int maxHeight,boolean full,boolean inline) {
-            path=privatePath(data.optString("file",""));
+            this(data.optString("file",""),available,maxHeight,full,inline);
+        }
+
+        Picture(String name,int available,int maxHeight,boolean full,boolean inline) {
+            path=privatePath(name);
             BitmapFactory.Options info=new BitmapFactory.Options();
             info.inJustDecodeBounds=true;
             if(!path.isEmpty()) BitmapFactory.decodeFile(path,info);
@@ -130,11 +156,11 @@ final class ReaderImages {
                 // Selectable TextViews cache the display list of each DynamicLayout
                 // block. Invalidate the affected text run, not just the view bounds.
                 if (prose.getText() instanceof Spannable text) {
-                    int start=text.getSpanStart(this), end=text.getSpanEnd(this);
+                    int start=text.getSpanStart(attached), end=text.getSpanEnd(attached);
                     if(start<0 || end<=start) return;
-                    int flags=text.getSpanFlags(this);
-                    text.removeSpan(this);
-                    text.setSpan(this,start,end,flags);
+                    int flags=text.getSpanFlags(attached);
+                    text.removeSpan(attached);
+                    text.setSpan(attached,start,end,flags);
                 }
                 prose.invalidate();
             });

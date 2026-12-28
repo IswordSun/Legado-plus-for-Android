@@ -10,7 +10,7 @@ import org.json.*;
 
 public final class CloudActivity extends Page {
     private EditText url,user,password;
-    private Switch automatic,library,annotations;
+    private Switch automatic,library,annotations,stats,groups,sources;
     private TextView status,save,disconnect,test;
     private LinearLayout choices;
     private boolean working;
@@ -56,9 +56,15 @@ public final class CloudActivity extends Page {
         rule(options);
         library=toggle(options,"书架和阅读进度",a.library);
         rule(options);
+        groups=toggle(options,"书架分组和置顶",a.groups);
+        rule(options);
         annotations=toggle(options,"书签和笔记",a.annotations);
+        rule(options);
+        stats=toggle(options,"阅读统计",a.stats);
+        rule(options);
+        sources=toggle(options,"书源规则",a.sources);
         gap(body,12);
-        TextView help=label("开启自动同步和书架同步后，本地 TXT、EPUB、MOBI 和 AZW3 原文件也会上传。云端书打开时暂存，点阅读页顶部的下载图标可离线保留。",13,SUB,false);
+        TextView help=label("书架同步包含自定义封面，仅传灰度缩略图。开启自动同步和书架同步后，本地 TXT、EPUB、MOBI 和 AZW3 原文件也会上传。云端书打开时暂存，点阅读页顶部的下载图标可离线保留。分组和置顶可单独同步，内置试读的归组和置顶仅在本机保留。开启阅读统计后，将同步本机历次阅读的书名、日期和时长，内置试读仅在本机统计。书源规则默认关闭，开启后会同步完整规则、启停和删除操作。请检查规则中是否含有私密信息。",13,SUB,false);
         help.setLineSpacing(dp(3),1);
         body.addView(help);
         gap(body,18);
@@ -69,6 +75,9 @@ public final class CloudActivity extends Page {
         library.setOnCheckedChangeListener(changed);
         annotations.setOnCheckedChangeListener(changed);
         automatic.setOnCheckedChangeListener(changed);
+        stats.setOnCheckedChangeListener(changed);
+        groups.setOnCheckedChangeListener(changed);
+        sources.setOnCheckedChangeListener(changed);
         add(actions,test,0,AUTO,1);
         gap(actions,10);
         add(actions,save,0,AUTO,1);
@@ -117,12 +126,12 @@ public final class CloudActivity extends Page {
     }
     private void busy(boolean value) {
         working=value;
-        for(View item:new View[]{save,test,disconnect,user,url,password,automatic,library,annotations}) item.setEnabled(!value);
+        for(View item:new View[]{save,test,disconnect,user,url,password,automatic,library,annotations,stats,groups,sources}) item.setEnabled(!value);
         if(value) { status.setText("正在同步…"); save.setText("同步中…"); }
     }
     private void submit(boolean check) {
         if(working) return;
-        if(!check && !library.isChecked() && !annotations.isChecked()) { message("请至少选择一项同步内容"); return; }
+        if(!check && !library.isChecked() && !annotations.isChecked() && !stats.isChecked() && !groups.isChecked() && !sources.isChecked()) { message("请至少选择一项同步内容"); return; }
         String address=url.getText().toString().trim();
         Runnable send=()->{
             busy(true);
@@ -140,7 +149,7 @@ public final class CloudActivity extends Page {
                 return;
             }
             Sync.configure(this,address,user.getText().toString(),password.getText().toString(),
-                automatic.isChecked(),library.isChecked(),annotations.isChecked(),this::complete);
+                automatic.isChecked(),library.isChecked(),annotations.isChecked(),stats.isChecked(),groups.isChecked(),sources.isChecked(),this::complete);
         };
         if(address.startsWith("http://")) new AlertDialog.Builder(this).setTitle("确认使用局域网 HTTP？")
             .setMessage("账号、密码和同步数据将以明文传输。请仅在可信局域网使用，建议使用 HTTPS。")
@@ -178,8 +187,9 @@ public final class CloudActivity extends Page {
                 for(int i=0;i<labels.length;i++) {
                     JSONObject item=pos.getJSONObject(keys.getString(i));
                     String path=item.getString("chapter"), sample=item.getString("context").trim();
-                    int index=Integer.parseInt(path.substring(path.lastIndexOf('/')+1));
-                    labels[i]="第 "+(index+1)+" 章 · "+(sample.isEmpty() ? item.getInt("offset")==0?
+                    String label=path.matches("local://[a-f0-9]{64}/[0-9]{1,5}") ?
+                        "第 "+(Integer.parseInt(path.substring(path.lastIndexOf('/')+1))+1)+" 章" : "进度 "+(i+1);
+                    labels[i]=label+" · "+(sample.isEmpty() ? item.getInt("offset")==0?
                         "章首":"位置 "+item.getInt("offset") : sample);
                 }
                 gap(choices,8);

@@ -106,10 +106,11 @@ abstract class Page extends Activity {
         parent.addView(v,FULL,Math.max(1,dp(.65f)));
     }
 
-    void tool(LinearLayout parent,String icon,String title,Runnable fn) {
+    View tool(LinearLayout parent,String icon,String title,Runnable fn) {
         View view=new Glyph(this,icon,INK,22);
         action(view,title,fn);
         parent.addView(view,dp(44),dp(48));
+        return view;
     }
 
     void message(String s) { Toast.makeText(this,s,Toast.LENGTH_SHORT).show(); }

@@ -22,6 +22,7 @@ final class Wire {
         try { return hex(MessageDigest.getInstance(algo).digest(input.getBytes(UTF_8))); }
         catch (NoSuchAlgorithmException e) { throw new AssertionError(e); }
     }
+    static String sourceSuffix(String url) { return hash("MD5",url).substring(0,12)+".legado.json"; }
     static String digest(String utf8) { return hash("SHA-256", utf8); }
     static String bindingId(String url) { return bindingId("local-book", url); }
     static String bindingId(String source, String url) {

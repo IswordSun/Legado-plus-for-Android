@@ -8,7 +8,7 @@ import java.util.Locale;
 /** Kindle stores offsets in the original UTF-8 chapter, including its title.
  * Android's selection and layout positions refer to UTF-16 in the visible text. */
 final class TxtPosition {
-    final String chapter, document, raw, body;
+    final String owner, chapter, document, raw, body;
     private final byte[] utf8;
     private final int[] boundaries;
     private final int hidden;
@@ -23,8 +23,13 @@ final class TxtPosition {
     }
 
     TxtPosition(String id, int index, String title, String text, boolean rich, boolean fixed) {
+        this(id, id + "/" + index, title, text, rich, fixed);
+    }
+
+    TxtPosition(String id, String url, String title, String text, boolean rich, boolean fixed) {
         this.fixed = fixed;
-        chapter = id + "/" + index;
+        owner = id;
+        chapter = url;
         raw = text;
         int newline = text.indexOf('\n');
         hidden = !rich && newline >= 0 && TxtIndex.trim(text.substring(0, newline)).equals(title) ? newline + 1 : 0;

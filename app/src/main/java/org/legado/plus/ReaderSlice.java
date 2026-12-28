@@ -3,7 +3,7 @@ package org.legado.plus;
 
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Comparator;
+import java.util.BitSet;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -12,44 +12,50 @@ final class ReaderSlice {
     private static final int CHARS=24000, PICTURES=20;
     final String text;
     final int previous,next;
-    private final int start;
-    private final int[] hiddenStart,hiddenEnd,cut;
+    private final int start,sourceLength;
+    private final BitSet blanks;
+    // Only inserted runs need a map, not every UTF-16 code unit of a long chapter.
+    record Illustration(int index,int position) {}
+    record Insertion(int at,int before,int after) {}
+    final ArrayList<Illustration> illustrations=new ArrayList<>();
+    private final ArrayList<Insertion> inserted=new ArrayList<>();
+    // One bit per hidden UTF-16 unit plus one prefix count per word.
+    // A chapter of alternating text and empty lines must not allocate a
+    // separate object (or Android span) for each removed paragraph.
+    private final long[] hidden;
+    private final int[] prefix;
 
     ReaderSlice(TxtPosition p,JSONObject data,int at) {
-        this(p,data,at,0,-1);
+        this(p,data,at,0,-1,false);
+    }
+
+    ReaderSlice(TxtPosition p,JSONObject data,int at,boolean skipBlank) {
+        this(p,data,at,0,-1,skipBlank);
     }
 
     ReaderSlice(TxtPosition p,JSONObject data,int at,int begin,int end) {
+        this(p,data,at,begin,end,false);
+    }
+
+    ReaderSlice(TxtPosition p,JSONObject data,int at,int begin,int end,boolean skipBlank) {
         String body=p.body;
-        ArrayList<int[]> ranges=new ArrayList<>();
-        JSONArray hidden=data.optJSONArray("hidden");
-        for(int i=0;hidden!=null && i<hidden.length();i++) {
-            JSONObject r=hidden.optJSONObject(i);
+        sourceLength=body.length();
+        BitSet cuts=new BitSet();
+        JSONArray notes=data.optJSONArray("hidden"),art=data.optJSONArray("illustrations");
+        for(int i=0;notes!=null && i<notes.length();i++) {
+            JSONObject r=notes.optJSONObject(i);
             if(r==null) continue;
             int a=p.offset(r.optInt("start",-1)),b=p.offset(r.optInt("end",-1));
             if(a<0 || b<=a) continue;
             if(b<body.length() && body.charAt(b)=='\n' && (a==0 || body.charAt(a-1)=='\n')) b++;
-            ranges.add(new int[]{a,b});
+            cuts.set(a,b);
         }
-        ranges.sort(Comparator.comparingInt(r->r[0]));
-        int n=0;
-        for(int[] r:ranges) {
-            if(n>0 && r[0]<=ranges.get(n-1)[1]) {
-                int[] prev=ranges.get(n-1);
-                prev[1]=Math.max(prev[1],r[1]);
-            } else ranges.set(n++,r);
-        }
-        hiddenStart=new int[n];
-        hiddenEnd=new int[n];
-        cut=new int[n];
-        int removed=0;
-        for(int i=0;i<n;i++) {
-            int[] r=ranges.get(i);
-            hiddenStart[i]=r[0];hiddenEnd[i]=r[1];
-            cut[i]=r[0]-removed;
-            removed+=r[1]-r[0];
-        }
-        int size=body.length()-removed;
+        blanks=skipBlank && !data.optBoolean("fixed")?blankLines(p,art,cuts):null;
+        if(blanks!=null) cuts.or(blanks);
+        hidden=cuts.toLongArray();
+        prefix=new int[hidden.length+1];
+        for(int i=0;i<hidden.length;i++) prefix[i+1]=prefix[i]+64-Long.bitCount(hidden[i]);
+        int size=visible(body.length());
         JSONArray images=data.optJSONArray("images");
         int[] positions=new int[images==null?0:images.length()];
         int used=0;
@@ -84,29 +90,140 @@ final class ReaderSlice {
         start=left;
         previous=prev<0?-1:unhide(prev);
         next=right>=size?-1:unhide(right);
-        if(n==0) text=body.substring(left,right);
+        String plain;
+        if(hidden.length==0) plain=body.substring(left,right);
         else {
             StringBuilder result=new StringBuilder(right-left);
-            for(int i=left;i<right;i++) result.append(body.charAt(unhide(i)));
-            text=result.toString();
+            int limit=unhide(right);
+            for(int i=unhide(left);i<limit;) {
+                int stop=cuts.nextSetBit(i);
+                if(stop<0 || stop>limit) stop=limit;
+                result.append(body,i,stop);
+                i=cuts.nextClearBit(stop);
+            }
+            plain=result.toString();
         }
+        text=illustrate(p,plain,art);
+    }
+
+    private static BitSet blankLines(TxtPosition p,JSONArray art,BitSet cuts) {
+        BitSet anchored=new BitSet(),blank=new BitSet();
+        for(int i=0;art!=null && i<art.length();i++) {
+            JSONObject row=art.optJSONObject(i);
+            int at=row==null?-1:p.offset(row.optInt("offset",-1));
+            if(at>=0) anchored.set(at);
+        }
+        String body=p.body;
+        for(int a=0,b;a<body.length();a=b) {
+            int newline=body.indexOf('\n',a);
+            b=newline<0?body.length():newline+1;
+            int i=a;
+            while(i<b && !anchored.get(i)) {
+                char c=body.charAt(i);
+                if(!cuts.get(i) && !Character.isWhitespace(c) && !Character.isSpaceChar(c)) break;
+                i++;
+            }
+            if(i==b) blank.set(a,b);
+        }
+        blank.andNot(cuts);
+        return blank;
+    }
+
+    private int anchor(TxtPosition p,JSONObject row) {
+        int raw=row==null?-1:p.offset(row.optInt("offset",-1));
+        if(raw<0) return -1;
+        int at=visible(raw);
+        return unhide(at)==raw?at-start:-1;
+    }
+
+    private String illustrate(TxtPosition p,String plain,JSONArray rows) {
+        if(rows==null || rows.length()==0) return plain;
+        StringBuilder display=new StringBuilder();
+        int last=0;
+        for(int i=0;i<rows.length();) {
+            JSONObject row=rows.optJSONObject(i);
+            int at=anchor(p,row);
+            if(at<last || at>plain.length() || at==plain.length() && next>=0) {i++;continue;}
+            display.append(plain,last,at);
+            int before=display.length();
+            if(at>0 && plain.charAt(at-1)!='\n') display.append('\n');
+            for(;;) {
+                illustrations.add(new Illustration(i,display.length()));
+                display.append('\ufffc');
+                row=rows.optJSONObject(++i);
+                if(anchor(p,row)!=at) break;
+                display.append('\n');
+            }
+            if(at<plain.length() && plain.charAt(at)!='\n') display.append('\n');
+            inserted.add(new Insertion(at,before,display.length()));
+            last=at;
+        }
+        return display.append(plain,last,plain.length()).toString();
     }
 
     private int visible(int raw) {
-        int i=Arrays.binarySearch(hiddenStart,raw);
-        if(i>=0) return cut[i];
-        i=-i-2;
-        return i<0?raw:cut[i]+Math.max(0,raw-hiddenEnd[i]);
+        if(raw<=0 || hidden.length==0) return raw;
+        int word=raw>>>6;
+        if(word>=hidden.length) return raw-(hidden.length*64-prefix[hidden.length]);
+        return prefix[word]+Long.bitCount(~hidden[word]&((1L<<(raw&63))-1));
     }
 
     private int unhide(int displayed) {
-        int i=Arrays.binarySearch(cut,displayed);
-        if(i<0) i=-i-2;
-        return i<0?displayed:displayed-cut[i]+hiddenEnd[i];
+        if(displayed<0 || hidden.length==0) return displayed;
+        if(displayed>=prefix[hidden.length]) return displayed+hidden.length*64-prefix[hidden.length];
+        // Upper bound, not binarySearch: entire words may have been hidden.
+        int lo=0,hi=hidden.length;
+        while(lo+1<hi) {
+            int mid=(lo+hi)>>>1;
+            if(prefix[mid]<=displayed) lo=mid;
+            else hi=mid;
+        }
+        int k=displayed-prefix[lo];
+        if(hidden[lo]==0) return lo*64+k;
+        long bits=~hidden[lo];
+        while(k-->0) bits&=bits-1;
+        return lo*64+Long.numberOfTrailingZeros(bits);
     }
 
-    int offset(int raw) { return Math.max(0,Math.min(text.length(),visible(raw)-start)); }
-    int raw(int displayed) { return unhide(start+displayed); }
-    int rawEnd(int exclusive) { return exclusive==0?raw(0):raw(exclusive-1)+1; }
+    int offset(int raw) { return project(raw,true); }
+    int endOffset(int raw) { return project(raw,false); }
+
+    // At an insertion point a range ending here stops before the picture,
+    // while a new range starts after it. No synthetic line is ever selected.
+    private int project(int raw,boolean after) {
+        int source=visible(raw)-start,display=source;
+        for(Insertion run:inserted) {
+            if(source<run.at || !after && source==run.at) break;
+            display+=run.after-run.before;
+        }
+        return Math.max(0,Math.min(text.length(),display));
+    }
+
+    int raw(int displayed) {
+        int source=displayed;
+        for(Insertion run:inserted) {
+            if(displayed<=run.before) break;
+            if(displayed<=run.after) return unhide(start+run.at);
+            source-=run.after-run.before;
+        }
+        return unhide(start+source);
+    }
+    int rawEnd(int exclusive) {
+        if(exclusive==0) return raw(0);
+        for(Insertion run:inserted) {
+            if(exclusive<=run.before) break;
+            if(exclusive<=run.after) return unhide(start+run.at);
+        }
+        return raw(exclusive-1)+1;
+    }
+    // An existing bookmark may point into a line folded by a later theme.
+    // Project it for the toolbar only; the stored original anchor stays intact.
+    int bookmark(int raw) {
+        if(raw<0 || blanks==null || !blanks.get(raw)) return raw;
+        int pos=visible(raw);
+        int anchor=unhide(pos);
+        return anchor==sourceLength && pos>0?unhide(pos-1):anchor;
+    }
+
     boolean contains(int raw) { return raw>=raw(0) && raw<=rawEnd(text.length()) && raw(offset(raw))==raw; }
 }

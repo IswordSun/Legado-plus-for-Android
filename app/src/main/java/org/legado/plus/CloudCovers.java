@@ -18,21 +18,17 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
-import java.util.Base64;
-import java.util.HashSet;
-import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.regex.Pattern;
 import java.util.zip.CRC32;
-import org.json.JSONObject;
 import org.legado.plus.Books.Book;
 
 /** Synced covers take precedence over each publication's embedded cover. */
 final class CloudCovers {
-    private static final int MAX=208*1024, BATCH=16;
+    static final int MAX=208*1024;
     private static final Pattern HASH=Pattern.compile("[0-9a-f]{64}");
     private static final ExecutorService DISK=Executors.newSingleThreadExecutor();
     private static final Set<String> INVALID=ConcurrentHashMap.newKeySet();
@@ -42,16 +38,27 @@ final class CloudCovers {
 
     private CloudCovers() {}
 
-    private static SharedPreferences index(Context c,String account) {
+    static SharedPreferences index(Context c,String account) {
         return c.getSharedPreferences("cover-index-"+account,Context.MODE_PRIVATE);
     }
 
+    private static File durable(Context c,String account,String hash) {
+        return new File(new File(c.getNoBackupFilesDir(),"covers-"+account),hash+".png");
+    }
+
     private static File file(Context c,String account,String hash) {
+        File kept=durable(c,account,hash);
+        if(kept.isFile()) return kept;
         return new File(new File(c.getCacheDir(),"covers-"+account),hash+".png");
     }
 
     static void bind(Context c,Book b,FrameLayout tile) {
         if(!b.cloud && !b.kindle) return;
+        String account=DavAccount.get(c).id;
+        layer(c,tile,image->DISK.execute(()->load(c.getApplicationContext(),b,account,image)));
+    }
+
+    static void layer(Context c,FrameLayout tile,java.util.function.Consumer<ImageView> start) {
         View art=tile.getChildAt(0);
         // Intrinsic PNG dimensions must not stretch a grid cell or displace its badge.
         ImageView image=new ImageView(c) {
@@ -59,10 +66,14 @@ final class CloudCovers {
             @Override protected void onMeasure(int width,int height) {
                 setMeasuredDimension(art.getMeasuredWidth(),art.getMeasuredHeight());
             }
+            @Override protected void onDetachedFromWindow() {
+                requested=false;
+                super.onDetachedFromWindow();
+            }
             @Override protected void onDraw(Canvas canvas) {
                 if(!requested) {
                     requested=true;
-                    DISK.execute(()->load(getContext().getApplicationContext(),b,this));
+                    start.accept(this);
                 }
                 super.onDraw(canvas);
             }
@@ -73,10 +84,9 @@ final class CloudCovers {
         tile.addView(image,1,new FrameLayout.LayoutParams(-1,-1));
     }
 
-    private static void load(Context app,Book book,ImageView image) {
-        String account=DavAccount.get(app).id;
+    private static void load(Context app,Book book,String account,ImageView image) {
         Bitmap remote=null;
-        if(HASH.matcher(account).matches()) {
+        if(account.isEmpty() || HASH.matcher(account).matches()) {
             String hash=index(app,account).getString(book.id,"");
             if(HASH.matcher(hash).matches()) {
                 remote=cached(app,account,hash);
@@ -84,8 +94,15 @@ final class CloudCovers {
             }
         }
         Bitmap bitmap=remote!=null ? remote : embedded(app,book);
-        if(bitmap==null) return;
+        if(bitmap!=null) show(image,account,bitmap,null);
+        if(book.online!=null && custom(index(app,account),book).isEmpty())
+            OnlineCovers.bind(image,account,book);
+    }
+
+    static void show(ImageView image,String account,Bitmap bitmap,Book originalFor) {
+        Context app=image.getContext().getApplicationContext();
         image.post(()->{
+            if(originalFor!=null && !custom(index(app,account),originalFor).isEmpty()) return;
             if(!image.isAttachedToWindow() || !account.equals(DavAccount.get(app).id)) return;
             GradientDrawable white=new GradientDrawable();
             white.setColor(0xffffffff);
@@ -170,94 +187,114 @@ final class CloudCovers {
         return result!=null && result.getWidth()==width && result.getHeight()==height ? result : null;
     }
 
-    private static boolean fetch(Context c,String account,Dav dav,String hash) throws Exception {
-        String encoded=dav.scalar("cover_thumbnail_"+hash);
-        if(encoded==null || encoded.length()>((MAX+2)/3)*4 || encoded.length()%4!=0) return false;
-        byte[] bytes=Base64.getDecoder().decode(encoded);
+    static String digest(byte[] png) { return Wire.hex(TxtIndex.sha256().digest(png)); }
+
+    static byte[] read(Context c,String account,String hash) throws IOException {
+        File f=file(c,account,hash);
+        if(f.length()<45 || f.length()>MAX) throw new IOException("thumbnail size");
+        byte[] bytes=Files.readAllBytes(f.toPath());
+        if(decode(bytes,hash)==null) throw new IOException("thumbnail integrity");
+        return bytes;
+    }
+
+    // A pending user choice must survive cache eviction and offline restarts.
+    static void store(Context c,String account,String hash,byte[] bytes,boolean durable) throws IOException {
         Bitmap image=decode(bytes,hash);
-        if(image==null) return false;
-        File target=file(c,account,hash);
+        if(image==null) throw new Dav.Problem("封面无效，请重新选择");
+        File target=durable?durable(c,account,hash):file(c,account,hash);
         File directory=target.getParentFile();
-        if(!directory.isDirectory() && !directory.mkdirs()) return false;
+        if(!directory.isDirectory() && !directory.mkdirs() && !directory.isDirectory())
+            throw new IOException("thumbnail storage");
         File temp=File.createTempFile("cover-",".tmp",directory);
         try {
             Files.write(temp.toPath(),bytes);
-            Files.move(temp.toPath(),target.toPath(),StandardCopyOption.REPLACE_EXISTING);
+            Files.move(temp.toPath(),target.toPath(),StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);
             CACHE.put(account+hash,image);
-            return true;
+            INVALID.remove(account+hash);
         } finally { temp.delete(); }
     }
 
-    // Called by the optional cover worker, never the reading-position exchange.
-    static void refresh(Context c,String account,Dav dav) throws Exception {
-        if(!HASH.matcher(account).matches() || !account.equals(DavAccount.get(c).id)) return;
-        List<Book> books=CloudShelf.visible(c,new Books(c).list());
-        if(books.stream().noneMatch(b->b.kindle || b.cloud)) return;
-        JSONObject originals=dav.read("shelf_covers_v1");
-        JSONObject edits=dav.read("cover_edits_v1");
-        if(originals==null && edits==null) return;
-        SharedPreferences saved=index(c,account);
-        SharedPreferences.Editor update=saved.edit();
-        boolean changed=false;
-        Set<String> attempted=new HashSet<>();
-        for(Book book:books) {
-            if(!book.cloud && !book.kindle) continue;
-            if(!account.equals(DavAccount.get(c).id)) return;
-            String id=CloudShelf.id(book.id);
-            if(!id.matches("[a-f0-9]{32}")) continue;
-            String key="revision:"+id;
-            long previous=saved.getLong(key,0),revision=0;
-            Object custom=null;
-            if(edits!=null && edits.has(id)) {
-                JSONObject row=edits.optJSONObject(id);
-                if(row==null || row.length()!=2 || !row.has("value")) continue;
-                Object number=row.opt("revision");
-                if(!(number instanceof Long || number instanceof Integer)) continue;
-                revision=((Number)number).longValue();
-                if(revision<=0 || revision==Long.MAX_VALUE) continue;
-                if(!row.isNull("value")) custom=row.opt("value");
-            }
-            // A reset (null value) reveals the original thumbnail again.
-            if(revision<previous) continue;
-            String base=book.id.startsWith("local://")?book.id.substring(8):"";
-            Object value=custom!=null ? custom :
-                    originals!=null && HASH.matcher(base).matches() ? originals.opt(base) : null;
-            String old=saved.getString(book.id,"");
-            if(value==null) {
-                if(revision>previous || !old.isEmpty()) {
-                    update.remove(book.id).putLong(key,revision);
-                    changed=true;
-                }
-                continue;
-            }
-            if(!(value instanceof String) || !HASH.matcher((String)value).matches()) continue;
-            String hash=(String)value;
-            // Repeated exchanges must not decode every image on a large shelf.
-            // A failed lazy decode requests a retry on the next exchange.
-            if(old.equals(hash) && previous==revision && !INVALID.contains(account+hash)) {
-                long size=file(c,account,hash).length();
-                if(size>=45 && size<=MAX) continue;
-            }
-            boolean fetched=false;
-            if(cached(c,account,hash)==null) {
-                if(attempted.size()>=BATCH || !attempted.add(hash)) continue;
-                try {
-                    if(!fetch(c,account,dav,hash)) continue;
-                    fetched=true;
-                } catch(Exception unavailable) {
-                    // A broken thumbnail must not block other books or invalidate a good cover.
-                    continue;
-                }
-            }
-            INVALID.remove(account+hash);
-            if(fetched || !old.equals(hash) || revision!=previous) {
-                update.putString(book.id,hash).putLong(key,revision);
-                changed=true;
+    static boolean available(Context c,String account,String hash,boolean known) {
+        long size=file(c,account,hash).length();
+        return size>=45 && size<=MAX && !INVALID.contains(account+hash)
+                && (known || cached(c,account,hash)!=null);
+    }
+
+    static String custom(SharedPreferences p,Book b) {
+        String id=CloudShelf.id(b.id);
+        // The original read-only client stored only the rendered digest and the revision.
+        if(p.contains("value:"+id)) return p.getString("value:"+id,"");
+        return p.getLong("revision:"+id,0)>0 ? p.getString(b.id,"") : "";
+    }
+
+    static boolean canReset(Context c,Book b) {
+        return !custom(index(c,DavAccount.get(c).id),b).isEmpty();
+    }
+
+    static void notifyShelf(Context c) {
+        DavAccount.prefs(c).edit().putLong("refresh",SystemClock.elapsedRealtimeNanos()).apply();
+    }
+
+    static void edit(Context c,Book b,String account,byte[] png) throws IOException {
+        String id=CloudShelf.id(b.id);
+        if(!(b.kindle || b.cloud) || !GroupData.id(id)) throw new Dav.Problem("这本书暂不支持换封面");
+        if(!account.equals(DavAccount.get(c).id)) throw new Dav.Problem("账号已切换，请重新打开书架");
+        String value=png==null?"":digest(png);
+        if(CloudShelf.visible(c,new Books(c).list()).stream().noneMatch(item->b.id.equals(item.id)))
+            throw new Dav.Problem("这本书已移出书架");
+        synchronized(CloudCovers.class) {
+            if(png!=null) store(c,account,value,png,true);
+            if(!account.equals(DavAccount.get(c).id)) throw new Dav.Problem("账号已切换，请重新打开书架");
+            SharedPreferences p=index(c,account);
+            String prior=custom(p,b);
+            // Explicitly selecting the same picture can repair a missing cloud object.
+            if(png!=null || !value.equals(prior)) {
+                change(p,b,id,value);
+                release(c,account,p,prior);
             }
         }
-        if(changed && account.equals(DavAccount.get(c).id)) {
-            update.apply();
-            DavAccount.prefs(c).edit().putLong("refresh",SystemClock.elapsedRealtimeNanos()).apply();
+        notifyShelf(c);
+        Sync.request(c);
+    }
+
+    // Called under the same lock as the ledger update. Two books may share one PNG.
+    static void release(Context c,String account,SharedPreferences p,String old) {
+        if(old.isEmpty()) return;
+        File kept=durable(c,account,old);
+        if(!kept.isFile() || p.getAll().containsValue(old)) return;
+        kept.delete();
+        CACHE.remove(account+old);
+    }
+
+    private static void change(SharedPreferences p,Book b,String id,String value) throws IOException {
+        long rev=p.getLong("revision:"+id,0);
+        if(rev>=Long.MAX_VALUE-1) throw new Dav.Problem("无法更新封面版本");
+        String display=value.isEmpty()?p.getString("original:"+id,""):value;
+        if(!p.edit().putLong("revision:"+id,rev+1).putString("value:"+id,value)
+                .putString(b.id,display).putBoolean("pending:"+id,true).commit())
+            throw new Dav.Problem("封面未能保存，请检查剩余空间");
+    }
+
+    // Claim pre-login edits for a single account, including when the library switch is off.
+    static synchronized void adoptOffline(Context c) throws IOException {
+        String account=DavAccount.get(c).id;
+        SharedPreferences offline=index(c,""), p=index(c,account);
+        if(account.isEmpty() || offline.getAll().isEmpty()) return;
+        if(!account.equals(offline.getString("owner",account))) return;
+        if(!offline.edit().putString("owner",account).commit()) throw new IOException("offline account");
+        java.util.Set<String> migrated=new java.util.HashSet<>();
+        for(Book b:new Books(c).list()) {
+            String id=CloudShelf.id(b.id);
+            if(!offline.getBoolean("pending:"+id,false)) continue;
+            String value=custom(offline,b);
+            if(!value.isEmpty() && migrated.add(value)) store(c,account,value,read(c,"",value),true);
+            String prior=custom(p,b);
+            if(!value.equals(prior)) {
+                change(p,b,id,value);
+                release(c,account,p,prior);
+            }
         }
+        if(offline.edit().clear().commit())
+            for(String value:migrated) release(c,"",offline,value);
     }
 }

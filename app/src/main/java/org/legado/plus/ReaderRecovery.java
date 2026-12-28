@@ -1,0 +1,100 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+package org.legado.plus;
+
+import android.view.Gravity;
+import android.view.View;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+
+/** A missing opening page owns the empty viewport. A failed turn leaves the
+ * current page and navigation usable. Neither case schedules a network retry. */
+final class ReaderRecovery extends LinearLayout {
+    private final Page host;
+    private final Runnable tick=this::update;
+    private TextView button;
+    private String address;
+    private boolean paused;
+
+    ReaderRecovery(Page host) {
+        super(host);
+        this.host=host;
+        setOrientation(VERTICAL);
+        setVisibility(GONE);
+    }
+
+    void clear() {
+        removeCallbacks(tick);
+        button=null;
+        address=null;
+        removeAllViews();
+        setVisibility(GONE);
+    }
+
+    void pause(boolean paused) {
+        this.paused=paused;
+        removeCallbacks(tick);
+        if(!paused && button!=null) update();
+    }
+
+    private void update() {
+        int wait=OnlineRequest.retrySeconds(host,address);
+        button.setEnabled(wait==0);
+        button.setText(address==null?"从章首读":wait==0?"重试":wait+" 秒后重试");
+        button.setAlpha(wait==0?1:.65f);
+        if(wait>0 && !paused) postDelayed(tick,1000);
+    }
+
+    void show(boolean opening,String url,String title,String reason,Runnable retry,Runnable saved) {
+        clear();
+        address=url;
+        button=host.button("重试",true,retry);
+        if(OnlineRequest.retrySeconds(host,address)>0) reason="书源限制了请求频率";
+        if(opening) {
+            ScrollView frame=new ScrollView(host);
+            frame.setFillViewport(true);
+            LinearLayout col=host.column();
+            col.setGravity(Gravity.CENTER_VERTICAL);
+            int pad=Math.max(host.dp(26),(host.getResources().getDisplayMetrics().widthPixels-host.dp(440))/2);
+            col.setPadding(pad,host.dp(24),pad,host.dp(32));
+            col.addView(host.label(saved==null?"目录读取失败":"章节暂时无法打开",15,Page.GREEN,true));
+            host.gap(col,12);
+            TextView headline=host.label(title,24,Page.INK,true);
+            headline.setMaxLines(3);
+            headline.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            col.addView(headline);
+            host.gap(col,12);
+            col.addView(host.label(reason,15,Page.SUB,false));
+            host.gap(col,28);
+            col.addView(button);
+            if(saved!=null) {
+                host.gap(col,12);
+                col.addView(host.button("查看已存章节",false,saved));
+            }
+            host.gap(col,8);
+            TextView back=host.button("返回书架",false,host::finish);
+            back.setBackground(null);
+            col.addView(back);
+            frame.addView(col,Page.FULL,Page.AUTO);
+            addView(frame,Page.FULL,Page.FULL);
+        } else {
+            LinearLayout row=host.row(),copy=host.column();
+            row.setPadding(host.dp(16),host.dp(8),host.dp(4),host.dp(8));
+            row.setBackgroundColor(Page.SOFT);
+            copy.addView(host.line(title,14,Page.INK,true));
+            TextView detail=host.label(reason,13,Page.GREEN,false);
+            detail.setMaxLines(2);
+            detail.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            copy.addView(detail);
+            host.add(row,copy,0,Page.AUTO,1);
+            host.gap(row,6);
+            button.setMinWidth(host.dp(64));
+            row.addView(button,Page.AUTO,Page.AUTO);
+            row.addView(host.button("收起",false,this::clear),Page.AUTO,Page.AUTO);
+            addView(row,Page.FULL,Page.AUTO);
+        }
+        setLayoutParams(new LinearLayout.LayoutParams(Page.FULL,opening?0:Page.AUTO,opening?1:0));
+        setVisibility(View.VISIBLE);
+        update();
+    }
+}

@@ -101,7 +101,9 @@ final class Dav {
 
     private static final class Snapshot {
         final String text, tag;
-        Snapshot(String text,String tag) { this.text=text; this.tag=tag; }
+        final ShelfDocument shelf;
+        Snapshot(String text,String tag) { this.text=text; this.tag=tag; shelf=null; }
+        Snapshot(ShelfDocument shelf,String tag) { this.shelf=shelf; this.tag=tag; text=null; }
     }
 
     private static boolean missingParent(HttpURLConnection c) throws IOException {
@@ -147,7 +149,7 @@ final class Dav {
         android.util.Log.w("LegadoDAV",stage+" interrupted ("+(eof ? "EOF" : error.getClass().getSimpleName())+")");
         return true;
     }
-    private Snapshot get(String path,boolean conditional,boolean retry) throws IOException {
+    private Snapshot get(String path,boolean conditional,boolean retry) throws IOException,JSONException {
         try {
             return getOnce(path,conditional,retry);
         } catch(IOException lost) {
@@ -156,7 +158,7 @@ final class Dav {
             return getOnce(path,conditional,retry);
         }
     }
-    private Snapshot getOnce(String path,boolean conditional,boolean retry) throws IOException {
+    private Snapshot getOnce(String path,boolean conditional,boolean retry) throws IOException,JSONException {
         HttpURLConnection c=connect(path);
         try {
             int code=c.getResponseCode();
@@ -170,10 +172,17 @@ final class Dav {
             check(code);
             if (code!=200) throw new Problem("服务器没有返回完整的同步文件");
             String tag=conditional ? validator(c) : null;
+            if(conditional && path.equals(ROOT+ShelfDocument.DOMAIN+".json")) {
+                try(InputStream in=c.getInputStream()) {
+                    return new Snapshot(ShelfDocument.read(in,c.getContentLengthLong()),tag);
+                }
+            }
             try (InputStream in=c.getInputStream(); ByteArrayOutputStream b=new ByteArrayOutputStream()) {
                 byte[] buffer=new byte[8192];
                 int limit=path.startsWith(ROOT+"book_file_") ? 1024 :
-                        path.startsWith(ROOT+"cover_thumbnail_") ? 283994 : LIMIT;
+                        path.startsWith(ROOT+"cover_thumbnail_") ? 283994 :
+                        path.equals(ROOT+ReadingStats.DOMAIN+".json") ? ReadingLedger.LIMIT :
+                        path.equals(ROOT+ShelfDocument.DOMAIN+".json") ? ShelfDocument.LIMIT : LIMIT;
                 for (int n;(n=in.read(buffer))!=-1;) {
                     if (b.size()+n>limit) throw new Problem("同步文件超出 Kindle 兼容上限");
                     b.write(buffer,0,n);
@@ -184,7 +193,15 @@ final class Dav {
         } finally { c.disconnect(); }
     }
 
-    private boolean put(String path,String tag,byte[] body,File file) throws IOException {
+    interface WriteBody { void write(OutputStream out) throws IOException; }
+    static final class Body {
+        final int length;
+        final WriteBody writer;
+        Body(int length,WriteBody writer) { this.length=length; this.writer=writer; }
+        Body(byte[] bytes) { this(bytes.length,out->out.write(bytes)); }
+    }
+
+    private boolean put(String path,String tag,Body body,File file) throws IOException {
         if (file==null && tag==null && !directories) {
             mkdir("kindle-legado/"); mkdir(ROOT); directories=true;
         } else if (file!=null && !files) {
@@ -198,7 +215,7 @@ final class Dav {
             c.setDoOutput(true);
             c.setFixedLengthStreamingMode(file==null ? body.length : file.length());
             try (OutputStream out=c.getOutputStream()) {
-                if (file==null) out.write(body);
+                if (file==null) body.writer.write(out);
                 else try (InputStream in=new FileInputStream(file)) {
                     byte[] buffer=new byte[32768];
                     for (int n;(n=in.read(buffer))!=-1;) out.write(buffer,0,n);
@@ -211,19 +228,62 @@ final class Dav {
         } finally { c.disconnect(); }
     }
     interface Merge { boolean apply(JSONObject doc) throws Exception; }
+    private interface Decoder<T> { T read(Snapshot previous) throws Exception; }
+    private interface Update<T> { Body apply(T current) throws Exception; }
+
     JSONObject sync(String name,String empty,Merge merge) throws Exception {
+        boolean stats=ReadingStats.DOMAIN.equals(name);
+        return update(name,stats?ReadingLedger.LIMIT:LIMIT,stats?"PUT reading statistics":
+                EditionSync.DOMAIN.equals(name)?"PUT shelf editions":
+                CoverSync.EDITS.equals(name) || CoverSync.ORIGINALS.equals(name)?"PUT covers":null,previous->{
+            String text=previous==null?empty:previous.text;
+            Object value=stats?ReadingLedger.parse(text,true):parse(text);
+            if(!(value instanceof JSONObject)) throw new JSONException("sync");
+            return (JSONObject)value;
+        },current->merge.apply(current)?new Body(current.toString().getBytes(UTF_8)):null);
+    }
+    Map<String,GroupData.Change<Boolean>> sourceEdits(Map<String,GroupData.Change<Boolean>> local) throws Exception {
+        return update(SourceSync.DOMAIN,LIMIT,"PUT source edits",
+                previous->SourceSync.changes(previous==null?"{}":previous.text),
+                cloud->SourceSync.mergeEdits(cloud,local)?
+                        new Body(SourceSync.ledger(cloud).toString().getBytes(UTF_8)):null);
+    }
+    GroupData organization(GroupData local,SourceSync sources) throws Exception {
+        ShelfDocument doc=update(ShelfDocument.DOMAIN,ShelfDocument.LIMIT,"PUT shelf groups",
+                previous->previous==null?ShelfDocument.parse(ShelfDocument.EMPTY,false):previous.shelf,
+                current->current.merge(local,sources));
+        return doc.data;
+    }
+    // Only merges of immutable revisions can be replayed after a lost PUT response.
+    // A fresh GET on every attempt also keeps concurrent changes in the sources map.
+    private <T> T update(String name,int limit,String replay,Decoder<T> decoder,Update<T> merge) throws Exception {
         String path=ROOT+name+".json";
         for (int attempt=0;attempt<4;attempt++) {
             Snapshot was=get(path,true,true);
-            Object value=parse(was==null ? empty : was.text);
-            if(!(value instanceof JSONObject)) throw new JSONException("sync");
-            JSONObject current=(JSONObject)value;
-            if (!merge.apply(current)) return current;
-            byte[] bytes=current.toString().getBytes(UTF_8);
-            if(bytes.length>LIMIT) throw new Problem("同步文件超过 4 MiB，已保留原文件");
-            if(put(path,was==null ? null : was.tag,bytes,null)) return current;
+            T current=decoder.read(was);
+            Body changed=merge.apply(current);
+            if(changed==null) return current;
+            if(changed.length>limit) throw new Problem("同步文件超过 "+(limit/1024/1024)+" MiB，已保留原文件");
+            try {
+                if(put(path,was==null ? null : was.tag,changed,null)) return current;
+            } catch(IOException lost) {
+                if(replay==null || attempt==3 || !interrupted(replay,lost)) throw lost;
+            }
         }
         throw new Problem("其他设备也在写入，稍后再同步");
+    }
+
+    void publishThumbnail(String hash,byte[] png) throws Exception {
+        if(png.length>CloudCovers.MAX || !CloudCovers.digest(png).equals(hash)) throw new IOException("invalid thumbnail");
+        String key="cover_thumbnail_"+hash;
+        String encoded=Base64.getEncoder().encodeToString(png);
+        try {
+            if(put(ROOT+key+".json",null,new Body(Wire.quote(encoded).getBytes(UTF_8)),null)) return;
+        } catch(IOException lost) {
+            if(!interrupted("PUT cover thumbnail",lost)) throw lost;
+        }
+        // A 412 or dropped response is safe only when the object actually matches.
+        if(!encoded.equals(scalar(key))) throw new Problem("云端封面校验失败，已保留本机修改");
     }
 
     String scalar(String name) throws Exception {
@@ -274,7 +334,7 @@ final class Dav {
         }
         if(!uploaded) verifyOriginal(name,hash,file.length());
         String locator=ROOT+"book_file_"+hash+".json";
-        byte[] content=Wire.quote(name).getBytes(UTF_8);
+        Body content=new Body(Wire.quote(name).getBytes(UTF_8));
         boolean created;
         try {
             created=put(locator,null,content,null);
@@ -288,7 +348,7 @@ final class Dav {
         if(!created && filename(hash)==null) throw new IOException();
     }
     Books.Book fetch(Books store,Books.Book b) throws Exception {
-        if(!b.id.matches("local://[a-f0-9]{64}")) throw new Problem("在线书源暂时只能同步书架信息");
+        if(!b.id.matches("local://[a-f0-9]{64}")) throw new Problem("只有本地书籍可以下载原文件");
         String hash=b.id.substring(8);
         String name=filename(hash);
         if(name!=null) {

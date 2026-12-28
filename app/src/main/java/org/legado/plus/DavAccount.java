@@ -18,7 +18,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 final class DavAccount {
     private static final String KEY = "plus-dav-v1";
     final String url, user, id;
-    final boolean auto, library, annotations;
+    final boolean auto, library, annotations, stats, groups, sources;
     final String sealed, iv;
 
     static SharedPreferences prefs(Context c) { return c.getSharedPreferences("dav",0); }
@@ -32,7 +32,11 @@ final class DavAccount {
         auto = p.getBoolean("auto",true);
         library = p.getBoolean("library",true);
         annotations = p.getBoolean("annotations",true);
+        stats = p.getBoolean("stats",id.isEmpty());
+        groups = p.getBoolean("groups",id.isEmpty());
+        sources = p.getBoolean("sources",false);
     }
+    static synchronized void clear(Context c) { prefs(c).edit().clear().apply(); }
     static synchronized DavAccount get(Context c) { return new DavAccount(prefs(c)); }
     static String normalize(String raw) {
         String s = raw.trim();
@@ -63,7 +67,7 @@ final class DavAccount {
         return generator.generateKey();
     }
 
-    static void save(Context c,String raw,String username,String password,boolean auto,boolean library,boolean annotations) throws Exception {
+    static void save(Context c,String raw,String username,String password,boolean auto,boolean library,boolean annotations,boolean stats,boolean groups,boolean sources) throws Exception {
         String url=normalize(raw), user=username.trim();
         if (user.isEmpty() || user.contains(":") || user.contains("\n") || user.contains("\r"))
             throw new IllegalArgumentException();
@@ -79,7 +83,8 @@ final class DavAccount {
         } else if (!old.id.equals(id)) throw new IllegalArgumentException();
         synchronized (DavAccount.class) {
             change.putString("url",url).putString("user",user).putString("id",id)
-                    .putBoolean("auto",auto).putBoolean("library",library).putBoolean("annotations",annotations).remove("status").apply();
+                    .putBoolean("auto",auto).putBoolean("library",library).putBoolean("annotations",annotations)
+                    .putBoolean("stats",stats).putBoolean("groups",groups).putBoolean("sources",sources).remove("status").apply();
         }
     }
     String authorization() throws Exception {

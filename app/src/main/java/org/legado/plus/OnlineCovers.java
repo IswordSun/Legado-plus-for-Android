@@ -1,0 +1,262 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+package org.legado.plus;
+
+import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.util.LruCache;
+import android.widget.ImageView;
+import java.io.*;
+import java.lang.ref.WeakReference;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
+import java.util.*;
+import java.util.concurrent.*;
+import org.json.JSONObject;
+import org.legado.plus.Books.Book;
+
+/** Only a visible result or an explicit add requests site art. Sync reads local PNGs only. */
+final class OnlineCovers {
+    private static final long LIMIT=32L*1024*1024;
+    private static final ThreadPoolExecutor NETWORK=new ThreadPoolExecutor(3,3,30,TimeUnit.SECONDS,
+            new LinkedBlockingQueue<>());
+    private static final ExecutorService DISK=Executors.newSingleThreadExecutor();
+    private static final Handler MAIN=new Handler(Looper.getMainLooper());
+    private static final Map<String,Job> ACTIVE=new HashMap<>();
+    private static final ArrayDeque<Job> WAITING=new ArrayDeque<>();
+    private static int running;
+    // Disk thread only. Recount on the first write and when near the limit.
+    private static long diskBytes=-1;
+    private static int diskFiles;
+    private static final LruCache<String,Long> RETRY=new LruCache<>(128);
+    private static final LruCache<String,Bitmap> MEMORY=new LruCache<String,Bitmap>(4*1024*1024) {
+        @Override protected int sizeOf(String key,Bitmap bitmap) { return bitmap.getAllocationByteCount(); }
+    };
+    static { NETWORK.allowCoreThreadTimeOut(true); }
+
+    private final Context app;
+    private final String account,source,site,version,primary,fallback;
+    private final File directory;
+
+    private OnlineCovers(Context c,String account,String source,String site,String version,String primary,String fallback) {
+        this.app=c.getApplicationContext();
+        this.account=account;
+        this.source=source;
+        this.site=site;
+        this.version=version;
+        this.primary=primary;
+        this.fallback=fallback;
+        directory=new File(app.getCacheDir(),"online-covers");
+    }
+    private OnlineCovers(Context c,String account,OnlineBook b) {
+        this(c,account,b.source,b.sourceUrl,b.coverVersion,b.coverUrl,b.coverFallback);
+    }
+
+    static void bind(ImageView image,JSONObject row) {
+        Context c=image.getContext();
+        Context app=c.getApplicationContext();
+        String account=DavAccount.get(app).id;
+        DISK.execute(()->new OnlineCovers(app,account,row.optString("source"),row.optString("sourceUrl"),
+                row.optString("coverVersion"),row.optString("coverUrl"),row.optString("coverFallback"))
+                .display(image,null));
+    }
+
+    static void bind(ImageView image,String account,Book book) {
+        if(!book.online.coverUrl.isEmpty())
+            new OnlineCovers(image.getContext(),account,book.online).display(image,book);
+    }
+
+    private void display(ImageView image,Book book) {
+        WeakReference<ImageView> target=new WeakReference<>(image);
+        load(target).thenAccept(bitmap->{
+            ImageView view=target.get();
+            if(bitmap!=null && view!=null) CloudCovers.show(view,account,bitmap,book);
+        });
+    }
+
+    static void prefetch(Context app,Book book) {
+        if(book.online.coverUrl.isEmpty()) return;
+        String account=DavAccount.get(app).id;
+        OnlineCovers covers=new OnlineCovers(app,account,book.online);
+        covers.load(null);
+    }
+
+    private File file(String url) {
+        String key=Wire.digest(account+"\n"+source+"\n"+site+"\n"+version+"\n"+url);
+        return new File(directory,key+".png");
+    }
+
+    static File readyFile(Context c,String account,OnlineBook b) {
+        if(b.coverUrl.isEmpty()) return null;
+        OnlineCovers covers=new OnlineCovers(c,account,b);
+        File path=covers.file(b.coverUrl);
+        if(path.isFile()) return path;
+        if(b.coverFallback.isEmpty()) return null;
+        path=covers.file(b.coverFallback);
+        return path.isFile()?path:null;
+    }
+
+    private CompletableFuture<Bitmap> load(WeakReference<ImageView> target) {
+        return request(primary,target).thenCompose(first->first!=null || fallback.isEmpty()
+                ? CompletableFuture.completedFuture(first) : request(fallback,target));
+    }
+
+    // Tasks enter the network pool only when a slot is free. An off-screen
+    // result cannot occupy a slot or cause a newly visible row to be dropped.
+    private final class Job {
+        final String url,key;
+        final File path;
+        final CompletableFuture<Bitmap> result=new CompletableFuture<>();
+        final List<WeakReference<ImageView>> targets=new ArrayList<>();
+        boolean keep;
+        Job(String url,File path) {
+            this.url=url;
+            this.path=path;
+            key=path.getName();
+        }
+        void checkDisk() {
+            Bitmap bitmap=read(path);
+            Long retry=RETRY.get(key);
+            if(bitmap!=null || retry!=null && retry>SystemClock.elapsedRealtime()) {
+                finish(bitmap,false);
+                return;
+            }
+            MAIN.post(()->{
+                WAITING.add(this);
+                pump();
+            });
+        }
+        boolean wanted() {
+            synchronized(ACTIVE) {
+                if(keep) return true;
+                for(WeakReference<ImageView> ref:targets) {
+                    ImageView view=ref.get();
+                    if(view!=null && view.isAttachedToWindow()) return true;
+                }
+                ACTIVE.remove(key);
+            }
+            result.cancel(false);
+            return false;
+        }
+        void run() {
+            try { finish(download(url,path),true); }
+            finally { MAIN.post(()->{ running--; pump(); }); }
+        }
+        void finish(Bitmap bitmap,boolean fetched) {
+            if(bitmap!=null) MEMORY.put(key,bitmap);
+            synchronized(ACTIVE) { ACTIVE.remove(key); }
+            result.complete(bitmap);
+            if(fetched && bitmap!=null && keep) Sync.previewReady(app,account);
+        }
+    }
+
+    private static void pump() {
+        while(running<3 && !WAITING.isEmpty()) {
+            Job job=WAITING.removeFirst();
+            if(!job.wanted()) continue;
+            running++;
+            NETWORK.execute(job::run);
+        }
+        if(WAITING.size()>24) WAITING.removeIf(job->!job.wanted());
+    }
+
+    private CompletableFuture<Bitmap> request(String url,WeakReference<ImageView> target) {
+        File path=file(url);
+        String key=path.getName();
+        synchronized(ACTIVE) {
+            Bitmap hit=MEMORY.get(key);
+            if(hit!=null && (target!=null || path.isFile())) return CompletableFuture.completedFuture(hit);
+            Job job=ACTIVE.get(key);
+            if(job==null) {
+                job=new Job(url,path);
+                ACTIVE.put(key,job);
+                DISK.execute(job::checkDisk);
+            }
+            if(target==null) job.keep=true;
+            else job.targets.add(target);
+            return job.result;
+        }
+    }
+
+    private static Bitmap read(File path) {
+        if(!path.isFile()) return null;
+        try {
+            if(path.length()<=3*CloudCovers.MAX) {
+                BitmapFactory.Options opts=new BitmapFactory.Options();
+                opts.inJustDecodeBounds=true;
+                BitmapFactory.decodeFile(path.getPath(),opts);
+                if(opts.outWidth>=2 && opts.outWidth<=360 && opts.outHeight>=2 && opts.outHeight<=540
+                        && "image/png".equals(opts.outMimeType)) {
+                    opts.inJustDecodeBounds=false;
+                    Bitmap bitmap=BitmapFactory.decodeFile(path.getPath(),opts);
+                    if(bitmap!=null) {
+                        path.setLastModified(System.currentTimeMillis());
+                        return bitmap;
+                    }
+                }
+            }
+        } catch(RuntimeException invalid) { /* Rebuild invalid cache entries. */ }
+        catch(OutOfMemoryError low) { return null; }
+        path.delete();
+        return null;
+    }
+
+    private SourceRule active() throws IOException {
+        SourceRule rule=Sources.load(app).rules.get(site);
+        return rule!=null && rule.item.enabled && rule.binding().equals(source) && !version.isEmpty() && rule.coverVersion().equals(version)
+                && account.equals(DavAccount.get(app).id)?rule:null;
+    }
+
+    private Bitmap download(String url,File path) {
+        File tmp=null;
+        try {
+            SourceRule rule=active();
+            if(rule==null) return null;
+            if(!directory.isDirectory() && !directory.mkdirs() && !directory.isDirectory()) return null;
+            tmp=File.createTempFile("original-",".part",directory);
+            OnlineRequest.downloadCover(app,rule.coverOptions(),url,tmp);
+            byte[] bytes=CoverImage.color(tmp);
+            try(FileOutputStream out=new FileOutputStream(tmp)) { out.write(bytes); }
+            // A rule or account may have changed during a slow request.
+            if(active()==null) return null;
+            Files.move(tmp.toPath(),path.toPath(),StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);
+            DISK.execute(()->trim(directory,bytes.length));
+            return read(path);
+        } catch(Exception | OutOfMemoryError unavailable) {
+            RETRY.put(path.getName(),SystemClock.elapsedRealtime()+30000);
+            return null;
+        } finally { if(tmp!=null) tmp.delete(); }
+    }
+
+    private static void trim(File directory,long added) {
+        if(diskBytes>=0 && (diskBytes+=added)<=LIMIT && ++diskFiles<=1024) return;
+        File[] files=directory.listFiles();
+        if(files==null) return;
+        long cutoff=System.currentTimeMillis()-3600000;
+        List<File> cached=new ArrayList<>();
+        diskBytes=0;
+        for(File f:files) {
+            if(f.getName().endsWith(".png")) {
+                cached.add(f);
+                diskBytes+=f.length();
+            } else if(f.lastModified()<cutoff) f.delete();
+        }
+        diskFiles=cached.size();
+        if(diskBytes<=LIMIT && diskFiles<=1024) return;
+        Map<File,Long> times=new HashMap<>();
+        for(File f:cached) times.put(f,f.lastModified());
+        cached.sort(Comparator.comparingLong(times::get));
+        for(File f:cached) {
+            long bytes=f.length();
+            if(f.delete()) {
+                MEMORY.remove(f.getName());
+                diskFiles--;
+                diskBytes-=bytes;
+                if(diskBytes<=LIMIT*7/8 && diskFiles<=896) break;
+            }
+        }
+    }
+}

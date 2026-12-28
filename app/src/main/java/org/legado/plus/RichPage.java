@@ -12,12 +12,14 @@ import android.text.TextPaint;
 import android.text.style.AlignmentSpan;
 import android.text.style.ClickableSpan;
 import android.text.style.LeadingMarginSpan;
+import android.text.style.LineHeightSpan;
 import android.text.style.MetricAffectingSpan;
 import android.text.style.ReplacementSpan;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.widget.TextView;
+import java.util.BitSet;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -25,6 +27,7 @@ import org.json.JSONObject;
 final class RichPage {
     interface Actions {
         void note(String text);
+        void retryPictures(RichPage view);
         void link(int spine,String fragment);
     }
     final ReaderSlice slice;
@@ -32,16 +35,23 @@ final class RichPage {
     final boolean full;
     final String heading;
     private final TxtPosition p;
+    private final java.util.ArrayList<Illustration> pictures=new java.util.ArrayList<>();
+    private boolean fetching;
     private interface Range { void add(JSONObject row,int start,int end); }
 
     RichPage(TxtPosition p,JSONObject data,int at,String title,int screen,int viewport,int inset,float em,
-             ReaderImages media,Actions actions,ChapterStops.Section part) {
+             ReaderImages media,Actions actions,ChapterStops.Section part,OnlineArt.Image[] paths) {
+        this(p,data,at,title,screen,viewport,inset,em,media,actions,part,paths,null);
+    }
+
+    RichPage(TxtPosition p,JSONObject data,int at,String title,int screen,int viewport,int inset,float em,
+             ReaderImages media,Actions actions,ChapterStops.Section part,OnlineArt.Image[] paths,ReadingStyle style) {
         this.p=p;
-        int slot=part.slot(at);
-        int begin=slot==0?0:part.points[slot], end=part.next(slot);
+        int section=part.slot(at);
+        int begin=section==0?0:part.points[section], end=part.next(section);
         if(begin>0 && p.body.charAt(begin-1)!='\n') begin=0;
         if(end>0 && p.body.charAt(end-1)!='\n') end=-1;
-        slice=new ReaderSlice(p,data,at,begin,end);
+        slice=new ReaderSlice(p,data,at,begin,end,style!=null && style.skipBlank());
         content=new SpannableStringBuilder(slice.text);
         full=(data.optBoolean("fixed") || slice.text.trim().equals("\ufffc")) &&
                 data.optJSONArray("images")!=null &&
@@ -50,6 +60,7 @@ final class RichPage {
         int width=Math.max(1,full?screen:screen-2*inset);
         int height=Math.max(1,full?viewport-1:Math.round(viewport*.88f));
         boolean[] topHeading={false};
+        BitSet reserved=!full && style!=null && style.indent()?new BitSet():null;
         ranges(data,"blocks",(row,a,b)->{
             int kind=row.optInt("kind"),level=row.optInt("level"),scale=row.optInt("scale");
             int alignment=row.optInt("align",-1);
@@ -64,6 +75,7 @@ final class RichPage {
                 span(new AlignmentSpan.Standard(alignment==2?Layout.Alignment.ALIGN_OPPOSITE:
                         Layout.Alignment.ALIGN_CENTER),a,b);
             int indent=row.optInt("indent");
+            if(reserved!=null && (kind!=0 || alignment==0 || alignment==2 || indent>1)) reserved.set(a,b);
             if(indent>1 && (a!=0 || slice.previous<0))
                 span(new LeadingMarginSpan.Standard(Math.min(width/2,Math.round((indent-1)*em/1000f)),0),a,b);
         });
@@ -76,8 +88,21 @@ final class RichPage {
             span(new Badge(row.optString("label",slice.text.substring(a,b)),em),a,b);
             span(new Target(()->actions.note(text),true),a,b);
         });
+        for(ReaderSlice.Illustration item:slice.illustrations) {
+            int pos=item.position();
+            Illustration slot=new Illustration(item.index(),width,height,em);
+            OnlineArt.Image stored=paths[slot.index];
+            slot.limited=stored.limited();
+            slot.stale=data.optBoolean("canRefresh");
+            if(stored.ready())
+                slot.image=media.new Picture(stored.path(),width,height,false,false);
+            pictures.add(slot);
+            span(slot,pos,pos+1);
+            span(new Target(()->{if(slot.image==null && !slot.limited && !slot.stale) actions.retryPictures(this);},true),pos,pos+1);
+        }
         ranges(data,"images",(row,a,b)->{
             if(content.getSpans(a,b,Badge.class).length!=0) return;
+            if(reserved!=null) reserved.set(a,b);
             boolean inline=!full && ((a>0 && slice.text.charAt(a-1)!='\n') ||
                     (b<slice.text.length() && slice.text.charAt(b)!='\n'));
             span(media.new Picture(row,width,height,full,inline),a,b);
@@ -97,6 +122,62 @@ final class RichPage {
         if(!number.isEmpty() && !name.startsWith(number)) name=number+"　"+name;
         heading=full || begin>0 || slice.previous>=0 || topHeading[0] && !separateOpening ||
                 slice.text.startsWith(name+"\n") ? "" : name;
+        if(!full && style!=null && (style.indent() || style.paragraph()!=0)) {
+            int gap=media==null?style.px(style.paragraph(),em):Math.round(style.paragraph()*media.density());
+            paragraphs(reserved,Math.min(width/2,Math.round(2*em)),gap,name,title);
+        }
+    }
+
+    /** Only actual paragraph endings receive extra space, not wrapped lines
+     * or the temporary breaks inserted around an online illustration. */
+    private static final class ParagraphGap implements LineHeightSpan {
+        private final BitSet endings=new BitSet();
+        private final int pixels;
+        ParagraphGap(int pixels) { this.pixels=pixels; }
+        @Override public void chooseHeight(CharSequence text,int start,int end,int spanStartY,int lineTop,
+                                           Paint.FontMetricsInt fm) {
+            if(endings.get(end)) {
+                fm.descent+=pixels;
+                fm.bottom+=pixels;
+            }
+        }
+    }
+
+    private void paragraphs(BitSet reserved,int margin,int gap,String heading,String title) {
+        String text=slice.text;
+        ParagraphGap spacing=gap>0?new ParagraphGap(gap):null;
+        int run=-1;
+        for(int a=0,next;a<text.length();a=next) {
+            int stop=text.indexOf('\n',a);
+            if(stop<0) stop=text.length();
+            next=Math.min(text.length(),stop+1);
+            int first=a;
+            while(first<stop && (Character.isWhitespace(text.charAt(first)) ||
+                    Character.isSpaceChar(text.charAt(first)))) first++;
+            boolean words=first<stop && text.charAt(first)!='\ufffc';
+            if(spacing!=null && words && next<text.length()) {
+                int newline=slice.raw(stop);
+                if(newline<p.body.length() && p.body.charAt(newline)=='\n' &&
+                        slice.rawEnd(next)==newline+1) spacing.endings.set(next);
+            }
+            if(reserved==null) continue;
+            boolean indent=words && first==a && !reserved.get(a);
+            if(indent) {
+                int raw=slice.raw(a);
+                indent=(raw==0 || p.body.charAt(raw-1)=='\n') &&
+                        !(stop-a==heading.length() && text.startsWith(heading,a)) &&
+                        !(stop-a==title.length() && text.startsWith(title,a));
+            }
+            // One paragraph span can cover many consecutive paragraphs.
+            // Never insert spaces into the string or shift an existing span.
+            if(indent && run<0) run=a;
+            if(!indent && run>=0) {
+                span(new LeadingMarginSpan.Standard(margin,0),run,a);
+                run=-1;
+            }
+        }
+        if(run>=0) span(new LeadingMarginSpan.Standard(margin,0),run,text.length());
+        if(spacing!=null && !spacing.endings.isEmpty()) span(spacing,0,text.length());
     }
 
     static int anchor(JSONObject data,TxtPosition page,String fragment) {
@@ -117,13 +198,81 @@ final class RichPage {
             if(row==null) continue;
             int from=p.offset(row.optInt("start",-1)),to=p.offset(row.optInt("end",-1));
             if(from<0 || to<=from) continue;
-            int a=slice.offset(from),b=slice.offset(to);
+            int a=slice.offset(from),b=slice.endOffset(to);
             if(a<b) apply.add(row,a,b);
         }
     }
 
     private void span(Object span,int start,int end) {
         content.setSpan(span,start,end,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+    }
+
+    // Replace a missing illustration in place. The span and every character
+    // offset survive the transition, including an active text selection.
+    private final class Illustration extends ReplacementSpan {
+        final int index,width,height,line;
+        ReaderImages.Picture image;
+        boolean limited,stale;
+        Illustration(int index,int width,int height,float em) {
+            this.index=index;this.width=width;this.height=height;line=Math.round(em*1.8f);
+        }
+        @Override public int getSize(Paint ink,CharSequence text,int a,int b,Paint.FontMetricsInt fm) {
+            if(image!=null) return image.getSize(ink,text,a,b,fm);
+            if(fm!=null) {fm.top=fm.ascent=-line;fm.bottom=fm.descent=0;}
+            return width;
+        }
+        @Override public void draw(Canvas canvas,CharSequence text,int a,int b,float x,int top,
+                                   int y,int bottom,Paint ink) {
+            if(image!=null) {image.attached=this;image.draw(canvas,text,a,b,x,top,y,bottom,ink);return;}
+            Paint label=new Paint(ink);
+            label.setColor(Page.SOFT);
+            canvas.drawRoundRect(x,y-line,x+width,y,8,8,label);
+            label.setTextSize(Math.min(line*.44f,width/12f));
+            label.setColor(Page.GREEN);
+            label.setTextAlign(Paint.Align.CENTER);
+            String status=limited?"插图超出大小限制":stale?"点顶部「补图」重新检查":
+                    fetching?"正在加载插图…":"插图未加载 · 点击重试";
+            canvas.drawText(status,
+                    x+width/2f,y-line/2f-(label.ascent()+label.descent())/2f,label);
+        }
+    }
+
+    boolean beginDownload() {
+        if(fetching) return false;
+        for(Illustration slot:pictures) if(slot.image==null && !slot.limited) {
+            fetching=true;
+            return true;
+        }
+        return false;
+    }
+
+    // Called on the artwork thread. Return an update for the UI thread only.
+    Runnable preparePicture(ReaderImages media,int index,OnlineArt.Image file,TextView prose) {
+        for(Illustration slot:pictures) if(slot.index==index) {
+            ReaderImages.Picture loaded=file.ready()?
+                    media.new Picture(file.path(),slot.width,slot.height,false,false):null;
+            return ()->{
+                if(slot.image!=null) return;
+                slot.image=loaded;
+                slot.limited=file.limited();
+                redraw(slot,prose);
+            };
+        }
+        return null;
+    }
+
+    void endDownload(TextView prose) {
+        fetching=false;
+        for(Illustration slot:pictures) if(slot.image==null) redraw(slot,prose);
+    }
+
+    private void redraw(Illustration slot,TextView prose) {
+        if(!(prose.getText() instanceof android.text.Spannable text)) return;
+        int a=text.getSpanStart(slot),b=text.getSpanEnd(slot);
+        if(a<0 || b<=a) return;
+        int flags=text.getSpanFlags(slot);
+        text.removeSpan(slot);
+        text.setSpan(slot,a,b,flags);
     }
 
     private static final class Format extends MetricAffectingSpan {
@@ -163,6 +312,8 @@ final class RichPage {
                 if((style&Typeface.BOLD)!=0 && !custom.isBold()) paint.setFakeBoldText(true);
                 if((style&Typeface.ITALIC)!=0 && !custom.isItalic()) paint.setTextSkewX(-.23f);
             } else if(face!=null) paint.setTypeface(Typeface.create(face,style));
+            else if((flags&12)==8 && android.os.Build.VERSION.SDK_INT>=28 && base!=null)
+                paint.setTypeface(Typeface.create(base,400,(style&Typeface.ITALIC)!=0));
             else if((flags&14)!=0) paint.setTypeface(Typeface.create(base,style));
             if((flags&1)!=0) paint.baselineShift+=Math.round(paint.ascent()*.36f);
             if((flags&32)!=0) paint.baselineShift-=Math.round(paint.ascent()*.22f);

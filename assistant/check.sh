@@ -83,6 +83,12 @@ javac -encoding UTF-8 --release 8 -cp "$work/classes:$android:$zxing" -d "$work/
 java -cp "$work/classes:$work/tests:$zxing" org.legado.companion.ScanDecoderTest ${frames[@]+"${frames[@]}"}
 java -cp "$work/classes:$work/tests:$zxing" org.legado.companion.PairingTest
 java -cp "$work/classes:$work/tests:$zxing" org.legado.companion.ReadingFrameTest
+if [[ -n "$plus" ]]; then
+    javac -encoding UTF-8 --release 17 -cp "$work/classes" -d "$work/tests" "$plus/app/tests/ReadingClockTest.java" "$plus/app/tests/GroupDataTest.java" "$plus/app/tests/ChapterMatchTest.java"
+    java -cp "$work/classes:$work/tests" org.legado.plus.ReadingClockTest
+    java -cp "$work/classes:$work/tests" org.legado.plus.GroupDataTest
+    java -cp "$work/classes:$work/tests" org.legado.plus.ChapterMatchTest
+fi
 jar cf "$work/app.jar" -C "$work/classes" .
 d8 --min-api 26 --lib "$android" --output "$work/dex" "$work/app.jar" "$zxing"
 if [[ "$mode" = lab ]]; then

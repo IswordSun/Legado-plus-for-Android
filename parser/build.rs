@@ -117,6 +117,20 @@ impl Publication {
         ),
     )
     .unwrap();
+    // Pull just the local KLD1 builder. The Android snapshot omits the
+    // Kindle catalog, lock and inbox commands. KINDLE_ROOT may include them.
+    let dict = read("dictionaries.rs");
+    let builder = part(&dict, "// KLD1, data-end", "#[cfg(test)]");
+    fs::write(
+        out.join("dictionary_builder.rs"),
+        format!(
+            "{}\n{}\n{}",
+            part(&dict, "const MAX_ENTRIES:", "\n\n"),
+            builder.split("fn candidates(").next().unwrap(),
+            &dict[dict.find("#[cfg(test)]").unwrap()..],
+        ),
+    )
+    .unwrap();
     let mut modules = String::new();
     for name in [
         "epub",
