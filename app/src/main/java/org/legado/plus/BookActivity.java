@@ -43,6 +43,8 @@ public final class BookActivity extends Page implements RichPage.Actions {
     private LinearLayout contents;
     private View titleGap;
     private final ReaderThemes themes=new ReaderThemes(this,this::applyStyle);
+    private WordPanel.State word;
+    private WordPanel lookup;
     private ReadingStyle style;
     private TextView typography;
     private final ArrayDeque<int[]> history=new ArrayDeque<>();
@@ -207,6 +209,7 @@ public final class BookActivity extends Page implements RichPage.Actions {
                 resumeNotes=saved.resumeNotes;
                 exportingNotes=saved.exporting;
                 themes.restore(saved.theme);
+                word=saved.word;
             }
             bodyReturn=state.getIntArray("return");
             int[] trail=state.getIntArray("history");
@@ -593,7 +596,7 @@ public final class BookActivity extends Page implements RichPage.Actions {
 
     private record FindState(ReaderFind scan,String input,boolean resume) {}
     private record ReaderState(String id,String account,FindState find,ReaderNotesPanel.State state,
-                               boolean resumeNotes,boolean exporting,ReaderThemePanel.State theme) {}
+                               boolean resumeNotes,boolean exporting,ReaderThemePanel.State theme,WordPanel.State word) {}
     private record FindJump(ReaderFind scan,int index,ReaderFind.Hit hit,ReaderFind.Origin origin) {}
     private ReaderFind find;
     private ReaderFindPanel panel;
@@ -721,9 +724,9 @@ public final class BookActivity extends Page implements RichPage.Actions {
     // context, no views, and is stopped before the old window is discarded.
     @Override public Object onRetainNonConfigurationInstance() {
         ReaderThemePanel.State theme=themes.state();
-        if(book==null || find==null && !resumeNotes && theme==null) return null;
+        if(book==null || find==null && !resumeNotes && theme==null && word==null) return null;
         return new ReaderState(book.id,DavAccount.get(this).id,find==null?null:new FindState(find,draft,resumeScan),
-                noteState,resumeNotes,exportingNotes,theme);
+                noteState,resumeNotes,exportingNotes,theme,word);
     }
 
     private void applyStyle(ReadingStyle next) {
@@ -918,6 +921,7 @@ public final class BookActivity extends Page implements RichPage.Actions {
                             if(draft!=null) showFind(null);
                             else reopenNotes();
                             if(reading && !fixed && !view.full) themes.resume();
+                            reopenWord();
                             if(fixed && (width!=scroll.getWidth() || height!=scroll.getHeight())) scroll.post(resizePage);
                             return true;
                         }
@@ -1171,13 +1175,41 @@ public final class BookActivity extends Page implements RichPage.Actions {
         } catch(JSONException invalid) { message("无法删除批注"); }
     }
 
+    private void reopenWord() {
+        if(word!=null && lookup==null && reading && ready && !isFinishing())
+            lookup=new WordPanel(this,word,()->{lookup=null;word=null;});
+    }
+
+    private void lookupWord(ActionMode mode,int from,int to) {
+        CharSequence text=prose.getText();
+        if(to-from>80) {message("请选择较短的词语");return;}
+        String selected=text.subSequence(from,to).toString().trim();
+        if(selected.isEmpty() || selected.indexOf('\ufffc')>=0 || selected.indexOf('\n')>=0) {
+            message("请选择一行内的文字");return;
+        }
+        // Use visible text so image and footnote placeholders are never saved as prose.
+        int start=from,end=to;
+        while(start>0 && from-start<78 && text.charAt(start-1)!='\n' && text.charAt(start-1)!='\ufffc') start--;
+        while(end<text.length() && end-to<192 && text.charAt(end)!='\n' && text.charAt(end)!='\ufffc') end++;
+        if(start<from && Character.isLowSurrogate(text.charAt(start))) start++;
+        if(end>to && Character.isHighSurrogate(text.charAt(end-1))) end--;
+        String before=new StringBuilder(text.subSequence(start,from)).reverse().toString();
+        before=new StringBuilder(Lexicon.clip(before,78)).reverse().toString();
+        String after=Lexicon.clip(text.subSequence(to,end).toString(),192);
+        String example=(before+text.subSequence(from,to)+after).trim();
+        mode.finish();
+        word=new WordPanel.State(this,selected,after,example,book.title);
+        reopenWord();
+    }
+
     private final class Selection implements ActionMode.Callback {
-        private static final int HIGHLIGHT=101, NOTE=102, FIND=103;
+        private static final int HIGHLIGHT=101, NOTE=102, FIND=103, LOOKUP=104;
         @Override public boolean onCreateActionMode(ActionMode mode,Menu menu) {
             selecting=true;
             menu.add(0,HIGHLIGHT,0,"划线").setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM);
             menu.add(0,NOTE,1,"写笔记").setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM);
             if(!extra()) menu.add(0,FIND,2,"查全书").setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM);
+            menu.add(0,LOOKUP,3,"查词").setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM);
             return true;
         }
         @Override public boolean onPrepareActionMode(ActionMode mode,Menu menu) { return false; }
@@ -1186,10 +1218,11 @@ public final class BookActivity extends Page implements RichPage.Actions {
             prose.post(BookActivity.this::refreshPendingMarks);
         }
         @Override public boolean onActionItemClicked(ActionMode mode,MenuItem item) {
-            if(item.getItemId()!=HIGHLIGHT && item.getItemId()!=NOTE && item.getItemId()!=FIND) return false;
+            if(item.getItemId()!=HIGHLIGHT && item.getItemId()!=NOTE && item.getItemId()!=FIND && item.getItemId()!=LOOKUP) return false;
             int a=prose.getSelectionStart(),b=prose.getSelectionEnd();
             int from=Math.min(a,b),to=Math.max(a,b);
             if(!ready || from<0 || to<=from || to>prose.length()) return true;
+            if(item.getItemId()==LOOKUP) { lookupWord(mode,from,to);return true; }
             if(item.getItemId()==FIND) {
                 String query=prose.getText().subSequence(from,to).toString().trim();
                 if(query.isEmpty() || query.length()>ReaderFind.MAX_QUERY || query.indexOf('\ufffc')>=0) {
@@ -1347,6 +1380,7 @@ public final class BookActivity extends Page implements RichPage.Actions {
                 if(draft!=null) showFind(null);
                 else reopenNotes();
                 if(spread==null && !rendering.full) themes.resume();
+                reopenWord();
             }
         }
         trackReading();
@@ -1376,6 +1410,7 @@ public final class BookActivity extends Page implements RichPage.Actions {
     }
 
     @Override protected void onPause() {
+        if(lookup!=null) { lookup.close();lookup=null; }
         themes.pause();
         if(book!=null) Marks.store(this).unregisterOnSharedPreferenceChangeListener(marksChanged);
         marksVersion++;

@@ -75,7 +75,7 @@ final class Publication {
         return "local://" + TxtIndex.hex(hash.digest());
     }
 
-    private ProcessBuilder command(File dir, String op, String... args) throws IOException {
+    ProcessBuilder command(File dir, String op, String... args) throws IOException {
         if (!worker.canExecute()) throw new Problem("此设备缺少匹配的阅读组件");
         List<String> cmd = new ArrayList<>();
         cmd.add(worker.getAbsolutePath());

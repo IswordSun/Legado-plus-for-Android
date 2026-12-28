@@ -13,8 +13,8 @@ android {
         applicationId = "org.legado.plus"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1-dev"
+        versionCode = 3
+        versionName = "0.1.1"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

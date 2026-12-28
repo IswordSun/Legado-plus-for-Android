@@ -928,10 +928,10 @@ public final class HomeActivity extends Page {
         heading("阅读偏好");
         ReadingStyle style=ReadingStyle.load(this);
         option("tune","阅读主题",ReadingStyle.FONTS[style.font()]+" · "+style.size()+" sp",themes::open);
+        option("read","词典与生词本","离线查词、导入词典和复习",()->startActivity(new Intent(this,WordsActivity.class)));
         option("file","导入本地书","TXT、EPUB、MOBI、AZW3",this::pick);
-        option("info","关于开源阅读plus","版本 0.1 · 开发中",()->new AlertDialog.Builder(this)
-            .setTitle("开源阅读plus")
-            .setMessage("开发者  Isword先生\nLegado plus · AGPL-3.0-only\n\n上游项目  LegadoBox\n原作者  @jun3chou\nhttps://github.com/jun3chou/LegadoBox\n\nTXT 导入与局域网发现参考了原作者及贡献者的实现。扫码使用 ZXing Core。\n\n可通过 WebDAV 与 Kindle 共享书架和阅读记录。网页登录由独立的书源助手处理。")
-            .setPositiveButton("关闭",null).show());
+        heading("应用");
+        option("refresh","在线升级","当前版本 "+AppUpdate.current(this),()->startActivity(new Intent(this,UpdateActivity.class)));
+        option("info","关于开源阅读plus","开发者、上游项目和许可",()->AppCredits.about(this));
     }
 }

@@ -13,6 +13,25 @@ TXT 和可重排 EPUB、MOBI、AZW3 支持双向续读、书签、划线和笔�
 
 书源助手的内部页面不对外开放，WebView 在独立进程运行。手机登录仅代表手机会话。只有书源提供设备授权并经用户确认，Kindle 才能独立访问相应内容。手机端不会导出网页 Cookie。
 
+## 离线词典与生词本
+
+长按正文，选中一个词后点「查词」。部分手机会把「查词」放在选词菜单的「更多」里。图片和扫描页没有可选文字时，可以到「我的 → 词典与生词本」直接输入词语。
+
+内置 CC-CEDICT 中英词典。只选一个汉字时会向后查找连续汉字中的最长词条。选中多个字时查询整个选区。英文按 ASCII 忽略大小写，繁体词可回退查简体。同长度命中时按启用的自定义词典顺序查找，最后查内置词典。按「优先」可以把一本词典移到首位并启用。
+
+点「导入词典」，每次从系统文件选择器选择一套文件。
+
+| 词库 | 选择方法 |
+| --- | --- |
+| UTF-8 文本 | 选一个 `.txt`、`.tsv`、`.tab` 或 `.u8` 文件。每行依次写词语、一个制表符、释义。同一个词可以有多行释义。也支持 CC-CEDICT 格式。 |
+| StarDict 文字词库 | 同时选择同名的 `.ifo`、`.idx` 或 `.idx.gz`、`.dict` 或 `.dict.dz`。有别名文件时一并选择 `.syn`。支持 32 位和 64 位偏移。 |
+
+最多安装 16 本自定义词典。每本含别名最多 50 万条，词库数据上限 512 MiB。导入期间需留出暂存文件、解压和新索引所需的空间。遇到同名文件会提示确认覆盖，解析或校验失败仍能使用旧词典。移除词典会保留原文件和已保存的词条。
+
+默认查到释义后自动收录。关闭「自动收录」后，查到新词时可点「加入生词本」。生词本按词条去重，保留查词次数、来源、书名和上下文。可按词语、释义、书名或原句搜索，筛选待复习或已掌握的词。点「开始复习」练习当前页，先回想再查看释义。标记掌握后也可以重新学习。
+
+词典与生词本只保存在本机，不参与 WebDAV 同步。卸载应用或清除应用数据会删除这些记录。
+
 ## 阅读主题
 
 在「我的 → 阅读主题」或正文底栏的「排版」打开预览。选择经典、紧凑或大字会沿用当前字体。可切换系统默认、无衬线、衬线和等宽字体，具体字形取决于设备。字号范围为 12 至 42 sp，跟随系统字体缩放。行距、段距和页边距按 dp 调整。上、下边距独立，长文可开启首行缩进和去除空行。
@@ -177,6 +196,25 @@ TXT 和可重排 EPUB、MOBI、AZW3 支持双向续读、书签、划线和笔�
 - 云端使用 Kindle 的 `reading_stats_v1.json`。每台设备只更新自己的累计秒数和逐日、逐年、单书数据。收到 412 或写入回执丢失时重新读取并合并。云端同设备快照领先且包含本机历史时可恢复旧备份。快照不兼容时保留原文件。
 - 与 Kindle 一样，每台设备保留 930 个阅读日、5 个年份、最多 16,384 本书。书籍数量达到上限后，新书仍计入总时长。本机文件超过 8 MiB 时优先保留汇总、单本累计和近期单书日期。
 
+## 安卓在线升级
+
+打开「我的 → 在线升级」时检查安卓仓库的最新正式版。点「下载更新」可查看进度，下载时返回或点「取消下载」会停止任务。下载完成后点「安装更新」，按系统提示允许安装并确认。已有书架、笔记和设置由系统覆盖安装保留。签名不一致时请联系原安装包的提供方，卸载会清除本地数据。
+
+默认从 GitHub Releases 获取最新正式版本和附件的 SHA-256。草稿和预发布版不参与升级。若直连失败，可在「更新线路」选择 gh-proxy.com，应用将通过该服务请求公开的版本清单及 APK。两条线路都会校验文件、包名、应用签名、版本和阅读组件，升级不需要 WebDAV 账号。
+
+### 生成可覆盖安装的 APK
+
+在 `app/build.gradle.kts` 递增 `versionCode` 和三段式 `versionName`。准备一个保存在仓库外的长期签名密钥及其口令文件，安全备份两者。SDK 构建脚本使用绝对路径，默认密钥别名为 `legado-plus`，可通过 `PLUS_KEY_ALIAS` 指定。口令文件的第一行是密钥库和私钥共用的口令。
+
+```sh
+export PLUS_KEYSTORE="$HOME/.android/legado-plus/signing.p12"
+export PLUS_PASSWORD_FILE="$HOME/.android/legado-plus/signing.pass"
+export PLUS_RELEASE_NOTES="本次更新说明"
+bash assistant/check.sh --plus-phone
+```
+
+产物在 `.build/android-plus/phone/`，默认适配 `arm64-v8a`。构建不会自动发布。发布时在安卓仓库创建 `v版本号` 正式 Release，将同次构建的 `Legado-plus-for-Android-v版本号-架构.apk` 和 `update-架构.json` 原样作为附件上传，可附上 `.apk.sha256`。请先上传全部附件再发布，且不要替换已发布的包。直连使用 GitHub 返回的附件摘要，加速线路使用 JSON 中的摘要。
+
 ## 构建和本地验证
 
 阅读组件默认使用 `parser/shared` 中的源码。跨端联调时，可将 `KINDLE_ROOT` 设置为兼容的 Kindle 工程绝对路径。需要 Zig、Rust 和目标标准库（默认 `rustup target add aarch64-unknown-linux-musl`）。目标默认为 arm64-v8a，SDK 脚本可用 `PLUS_ABI` 选择其他目标，Gradle 可用 `-PplusAbi`。首次编译会检查 libmobi 0.12 源包，缺失时从上游下载并核对 SHA-256。解析器依赖由 `parser/Cargo.lock` 固定。安卓和 Kindle 共用 `parser/shared/engine/vector` 的 SVG 绘制与字体解析代码，其渲染依赖由该目录的 `Cargo.lock` 固定。
@@ -262,7 +300,13 @@ python3 -Bu tests/android_svg_replay.py --ui
 python3 -Bu tests/android_svg_replay.py --edges
 python3 -Bu tests/android_svg_replay.py --wrappers
 python3 -Bu tests/android_dav_interruptions.py
+python3 -Bu tests/android_words_replay.py
+python3 -Bu tests/android_words_limits.py
+python3 -Bu tests/android_words_selection.py
+python3 -Bu tests/android_words_ui.py
 ```
+
+词典测试使用生成的词库、样书和本机 WebDAV。运行 `android_words_ui.py --review` 可单独检查窄屏和横屏复习。需要对照 KLD1 索引时，先在同级 Kindle 工程运行 `tests/android_words_kindle.py`，通过 `--ports` 依次指定 PW2、KPW3、KV、PW6 本机端口，通过 `--key`、`--soft` 和 `--hard` 指定模拟器密钥及两种 ABI 的 worker，使用 `--output .build/mobile-reader-words-lab`。再运行 `python3 -Bu tests/android_words_replay.py --compare` 比较五份索引。
 
 ## 图标资源
 

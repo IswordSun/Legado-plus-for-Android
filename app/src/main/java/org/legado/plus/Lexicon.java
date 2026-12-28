@@ -5,6 +5,7 @@ import android.content.Context;
 import android.util.SparseIntArray;
 import java.io.*;
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
@@ -117,17 +118,23 @@ final class Lexicon {
             } catch(IOException e) { damaged=true; }
         }
         if(matched<keys.size()) {
-            ByteBuffer data=builtin(c);
-            search("CC-CEDICT · 中英词条",key->entry(data,key.raw),true);
+            try {
+                ByteBuffer data=builtin(c);
+                search("CC-CEDICT · 中英词条",key->entry(data,key.raw),true);
+            } catch(IOException e) {
+                // An inaccessible fallback must not discard a working imported match.
+                if(hit==null) throw new IOException("无法加载内置词典，请检查存储空间",e);
+            }
         }
         if(hit==null && damaged) throw new IOException("词典文件无法读取，请重新导入");
         return hit;
     }
 
-    // Avoid mapping large imported dictionaries into a 32-bit address space.
+    // Only map the sorted tail (at most 8 MB). Read individual definitions on demand.
     private static final class Index implements Lookup {
         final RandomAccessFile f;
         final int start,count;
+        final ByteBuffer offsets;
         Index(RandomAccessFile file) throws IOException {
             f=file;
             if(f.readInt()!=0x4b4c4431) throw new IOException();
@@ -135,11 +142,10 @@ final class Lexicon {
             count=Integer.reverseBytes(f.readInt());
             if(start<12 || start>512*1024*1024 || count<1 || count>500000 ||
                     f.length()!=start+16L*count) throw new IOException();
+            offsets=f.getChannel().map(FileChannel.MapMode.READ_ONLY,start,16L*count)
+                    .order(ByteOrder.LITTLE_ENDIAN);
         }
-        private long hash(int i) throws IOException {
-            f.seek(start+16L*i);
-            return Long.reverseBytes(f.readLong());
-        }
+        private long hash(int i) { return offsets.getLong(16*i); }
         @Override public String meaning(Key key) throws IOException {
             int lo=0,hi=count;
             while(lo<hi) {
@@ -150,7 +156,7 @@ final class Lexicon {
             StringBuilder out=new StringBuilder();
             int used=0;
             for(int i=lo;i<count && hash(i)==key.hash;i++) {
-                int at=Integer.reverseBytes(f.readInt()),len=Integer.reverseBytes(f.readInt());
+                int at=offsets.getInt(16*i+8),len=offsets.getInt(16*i+12);
                 if(at<12 || at>=start || len<3 || len>3881 || len>start-at) throw new IOException();
                 int n=key.raw.length;
                 if(len<=n+1) continue;

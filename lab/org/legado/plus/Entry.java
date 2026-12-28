@@ -5,6 +5,11 @@ import android.content.Intent;
 
 /** Only compiled by --plus-lab. The lab helper also rejects non-loopback QR data. */
 final class Entry {
+    // The emulator fixture never contacts GitHub or a public mirror.
+    static java.net.HttpURLConnection updateConnection(java.net.URL url) throws java.io.IOException {
+        return (java.net.HttpURLConnection)new java.net.URL("http://127.0.0.1:18927/"+url.getHost()+url.getPath()).openConnection();
+    }
+
     static void launch(Activity home, Intent intent) {
         DavReplay.launch(home);
         String code = intent.getStringExtra("labPair");

@@ -1,9 +1,17 @@
 #!/usr/bin/env bash
-# Compile normal sources without making a distribution. --lab builds only the loopback fixture.
+# Default is compile only. Only --plus-phone signs a phone build from main sources.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mode=${1:-main}
 plus=
+phone=
+if [[ "$mode" = --plus-phone ]]; then
+    phone=1
+    mode=--plus
+    : "${PLUS_KEYSTORE:?Set PLUS_KEYSTORE to the private signing store}"
+    : "${PLUS_PASSWORD_FILE:?Set PLUS_PASSWORD_FILE to its password file}"
+    [[ -s "$PLUS_KEYSTORE" && -s "$PLUS_PASSWORD_FILE" ]]
+fi
 if [[ "$mode" = --plus || "$mode" = --plus-lab ]]; then
     plus="$PWD"
     if [[ "$mode" = --plus-lab ]]; then mode=lab; else mode=main; fi
@@ -91,7 +99,7 @@ if [[ -n "$plus" ]]; then
 fi
 jar cf "$work/app.jar" -C "$work/classes" .
 d8 --min-api 26 --lib "$android" --output "$work/dex" "$work/app.jar" "$zxing"
-if [[ "$mode" = lab ]]; then
+if [[ "$mode" = lab || -n "$phone" ]]; then
     (cd "$work/dex" && zip -q "$work/base.zip" classes.dex)
     if [[ -n "$plus" ]]; then
         abi="${PLUS_ABI:-arm64-v8a}"
@@ -99,7 +107,18 @@ if [[ "$mode" = lab ]]; then
         cp "$plus/.build/parser/jniLibs/$abi/"*.so "$work/lib/$abi/"
         (cd "$work" && zip -q "$work/base.zip" lib/"$abi"/*.so)
     fi
-    zipalign -f 4 "$work/base.zip" "$work/aligned.apk"
+    zipalign -P 16 -f 4 "$work/base.zip" "$work/aligned.apk"
+fi
+if [[ -n "$phone" ]]; then
+    output="$plus/.build/android-plus/phone"
+    mkdir -p "$output"
+    apksigner sign --ks "$PLUS_KEYSTORE" --ks-pass "file:$PLUS_PASSWORD_FILE" \
+        --ks-key-alias "${PLUS_KEY_ALIAS:-legado-plus}" --out "$work/phone.apk" "$work/aligned.apk"
+    apksigner verify --verbose --print-certs "$work/phone.apk"
+    zipalign -c -P 16 4 "$work/phone.apk"
+    aapt2 dump badging "$work/phone.apk" > "$work/badging.txt"
+    python3 "$plus/app/phone-assets.py" "$work" "$output" "$abi"
+elif [[ "$mode" = lab ]]; then
     if [[ ! -s lab.jks ]]; then
         keytool -genkeypair -keystore lab.jks -storepass android -alias test -keypass android \
             -keyalg RSA -dname CN=LegadoLab -validity 30

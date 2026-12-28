@@ -1,4 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
     <application android:extractNativeLibs="true" android:name="org.legado.plus.PlusApp" android:label="开源阅读plus"
         android:theme="@style/PlusTheme" android:icon="@mipmap/plus_launcher" android:roundIcon="@mipmap/plus_launcher"
         android:allowBackup="false" android:usesCleartextTraffic="true"
@@ -11,6 +12,10 @@
             </intent-filter>
         </activity>
         <activity android:name="org.legado.plus.BookActivity" android:exported="false"/>
+        <activity android:name="org.legado.plus.WordsActivity" android:exported="false"/>
+        <activity android:name="org.legado.plus.UpdateActivity" android:exported="false"/>
+        <provider android:name="org.legado.plus.UpdateProvider" android:exported="false"
+            android:authorities="${applicationId}.updates" android:grantUriPermissions="true"/>
         <activity android:name="org.legado.plus.CloudActivity" android:exported="false"/>
     </application>
 </manifest>

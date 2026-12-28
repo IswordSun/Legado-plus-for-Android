@@ -1,7 +1,8 @@
 # 上游项目与致谢
 
 - **上游项目** [LegadoBox](https://github.com/jun3chou/LegadoBox)
-- **原作者** [@jun3chou](https://github.com/jun3chou) 及 LegadoBox 项目贡献者
+- **原作者** [Hide On Bed（@jun3chou）](https://github.com/jun3chou)
+- 感谢 LegadoBox 的所有贡献者。
 - **所用版本** [1329457408f465cf47e902b865597560237d4f5d](https://github.com/jun3chou/LegadoBox/tree/1329457408f465cf47e902b865597560237d4f5d/android-app) · [上游许可](https://github.com/jun3chou/LegadoBox/blob/1329457408f465cf47e902b865597560237d4f5d/LICENSE)
 
 ## 安卓端的改动

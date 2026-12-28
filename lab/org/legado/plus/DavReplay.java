@@ -28,6 +28,16 @@ final class DavReplay {
             if(port<=1024 || port>=65536) throw new Exception("port");
             String url="http://127.0.0.1:"+port+"/dav/",op=job.getString("op"),id=job.optString("id");
             Books store=new Books(c);
+            if(op.equals("app-update")) {
+                UpdateChecks.run();
+                record(c,job,"app-update",true);
+                return;
+            }
+            if(op.equals("words")) {
+                job.put("result",WordChecks.run(c,job));
+                record(c,job,"words",true);
+                return;
+            }
             if(op.equals("themes")) {
                 JSONObject result=job.optBoolean("check")?ThemeChecks.check(c):new JSONObject();
                 if(job.has("legacy"))
