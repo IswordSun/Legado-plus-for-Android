@@ -440,7 +440,7 @@ public final class BoxReadingActivity extends Page {
     private void sendPage(List<Books.Book> local) {
         body.addView(button("从手机文件选择",true,this::pick));
         gap(body,8);
-        body.addView(label("支持 TXT、EPUB、MOBI 和 AZW3，发送原文件。",13,SUB,false));
+        body.addView(label("支持 "+Publication.LABEL+"，发送原文件。",13,SUB,false));
         gap(body,20);
         body.addView(label("手机书架",17,INK,true));
         if(local.stream().anyMatch(b->b.online!=null)) {
@@ -479,8 +479,8 @@ public final class BoxReadingActivity extends Page {
                 String name=cursor.getString(0);
                 long size=cursor.getLong(1);
                 if(!name.matches("[^/\\\\\\p{Cntrl}]+") || !name.toLowerCase(Locale.ROOT).matches(
-                        mode==SOURCES?".+\\.json":".+\\.(txt|epub|mobi|azw3)"))
-                    throw new BoxClient.Problem(mode==SOURCES?"请选择书源 JSON 文件":"请选择 TXT、EPUB、MOBI 或 AZW3");
+                        mode==SOURCES?".+\\.json":".+"+Publication.SUFFIXES))
+                    throw new BoxClient.Problem(mode==SOURCES?"请选择书源 JSON 文件":"支持 "+Publication.LABEL);
                 return ()->confirm(name,uri,null,size);
             }
         });

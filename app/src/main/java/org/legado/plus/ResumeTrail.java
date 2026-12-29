@@ -68,16 +68,17 @@ final class ResumeTrail {
     private static final class Passage {
         final int chapter,offset,percent;
         final JSONObject anchor;
-        final String title,text;
+        final String title,text,nearby;
 
-        Passage(Books store,Book b,List<String> names,JSONObject target,int pos) throws IOException {
-            chapter=target==null?b.chapter:Books.chapterIndex(b,b.id,target.optString("chapter"));
+        Passage(Context c,ProgressPreview preview,Book b,List<String> names,JSONObject target,int pos) throws IOException {
+            chapter=target==null?b.chapter:Books.checkedChapter(b,target);
             if(chapter<0 || chapter>=names.size()) throw new IOException();
-            TxtPosition page=b.fixed(chapter)?null:store.position(b,chapter,false);
+            var loaded=preview.load(chapter);
+            TxtPosition page=loaded.position();
             if(page==null && !b.fixed(chapter)) throw new IOException();
             if(target!=null) {
                 int[] at=Books.locateLoaded(b,chapter,target,page);
-                if(at==null || b.fixed(chapter) && at[1]!=0) throw new IOException();
+                if(at==null) throw new IOException();
                 offset=at[1];
                 percent=b.percent==100?100:Math.min(99,at[2]);
             } else {
@@ -86,8 +87,10 @@ final class ResumeTrail {
             }
             anchor=Books.anchorLoaded(b,chapter,offset,percent==100,page);
             if(anchor==null) throw new IOException();
-            title=ReaderNotes.label(names.get(chapter),"第 "+(chapter+1)+" 章");
-            text=page==null?"":page.bookmarkQuote(page.bytes(offset)).trim().replaceAll("\\s+"," ");
+            var part=loaded.at(offset,ReaderNotes.label(names.get(chapter),"第 "+(chapter+1)+" 章"));
+            title=part.title();
+            text=part.text();
+            nearby=target==null?Marks.nearby(c,b.id,anchor,part.fromByte(),part.toByte(),loaded):"";
         }
     }
 
@@ -96,18 +99,28 @@ final class ResumeTrail {
     private final Passage here,other;
     private final boolean back;
 
-    static ResumeTrail preview(Context c,String owner,Book b) {
+    record Details(String chapters,ResumeTrail trail) {}
+
+    static Details details(Context c,String owner,Book b) {
+        if(b==null || b.cloud) return new Details("",null);
+        Books store=new Books(c);
+        ProgressPreview preview=new ProgressPreview(store,b);
+        return new Details(preview.chapterStatus(offset(c,b)),preview(c,owner,b,store,preview));
+    }
+
+    private static ResumeTrail preview(Context c,String owner,Book b,Books store,ProgressPreview preview) {
         if(b==null || !b.kindle || b.cloud || b.cloudState==3 || owner.isEmpty()) return null;
         SharedPreferences journal=CloudShelf.journal(c,owner);
         String raw=journal.getString("resume:"+CloudShelf.id(b.id),null);
         if(raw==null) return null;
         try {
-            ResumeTrail trail=new ResumeTrail(c,owner,b,journal,raw);
+            ResumeTrail trail=new ResumeTrail(c,owner,b,journal,raw,store,preview);
             return trail.valid(c,b,journal)?trail:null;
         } catch(IOException | JSONException unavailable) { return null; }
     }
 
-    private ResumeTrail(Context c,String owner,Book b,SharedPreferences journal,String raw)
+    private ResumeTrail(Context c,String owner,Book b,SharedPreferences journal,String raw,
+                        Books store,ProgressPreview preview)
             throws IOException,JSONException {
         this.owner=owner;
         this.raw=raw;
@@ -118,20 +131,19 @@ final class ResumeTrail {
         dirty=journal.getString("dirty:"+id,null);
         JSONObject pair=new JSONObject(raw);
         JSONObject received=pair.getJSONObject("received"),previous=pair.optJSONObject("previous");
-        Books store=new Books(c);
         List<String> names=store.chapters(b);
-        here=new Passage(store,b,names,null,offset(c,b));
+        here=new Passage(c,preview,b,names,null,offset(c,b));
         boolean atReceived=same(here.anchor,received);
         back=previous!=null && (same(here.anchor,previous) || pair.optBoolean("back") && !atReceived);
         boolean continued=pair.optBoolean("continued");
         heading=back?"已回到本机":atReceived && !continued?"上次同步":"当前进度";
         title=here.title;
         text=here.text;
-        quote=Marks.nearby(c,url,here.anchor);
+        quote=here.nearby;
         JSONObject destination=back?received:previous;
         Passage target=null;
         if(destination!=null) {
-            try { target=new Passage(store,b,names,destination,0); }
+            try { target=new Passage(c,preview,b,names,destination,0); }
             catch(IOException missing) { /* Do not initiate a download from the details panel. */ }
         }
         other=target;
@@ -156,7 +168,7 @@ final class ResumeTrail {
     // changed catalogue or an evicted chapter. Never rely on a stale ordinal.
     boolean restore(Context c,Book b) {
         if(other==null || b==null || !url.equals(b.id)) return false;
-        ResumeTrail fresh=preview(c,owner,b);
+        ResumeTrail fresh=details(c,owner,b).trail();
         if(fresh==null || fresh.other==null || !same(here.anchor,fresh.here.anchor)
                 || !same(other.anchor,fresh.other.anchor)) return false;
         SharedPreferences journal=CloudShelf.journal(c,owner);

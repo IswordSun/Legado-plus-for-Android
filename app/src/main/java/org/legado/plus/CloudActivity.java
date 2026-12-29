@@ -76,7 +76,7 @@ public final class CloudActivity extends Page {
         });
         if(a.httpBlocked()) {
             status.setText(DavEndpoint.DISABLED);
-            status.setTextColor(0xff9d3a26);
+            status.setTextColor(Page.ERROR);
         }
         gap(body,16);
         LinearLayout options=column();
@@ -95,7 +95,7 @@ public final class CloudActivity extends Page {
         rule(options);
         sources=toggle(options,"书源规则",a.sources);
         gap(body,12);
-        TextView help=label("书架同步包含自定义封面，仅传保留原色的缩略图。开启自动同步和书架同步后，本地 TXT、EPUB、MOBI 和 AZW3 原文件也会上传。云端书打开时暂存，点阅读页顶部的下载图标可离线保留。分组和置顶可单独同步。开启阅读统计后，将同步本机历次阅读的书名、日期和时长。书源规则默认关闭，开启后会同步完整规则、启停和删除操作。请检查规则中是否含有私密信息。",13,SUB,false);
+        TextView help=label("书架同步包含自定义封面，仅传保留原色的缩略图。开启自动同步和书架同步后，支持的本地原书也会上传。云端书打开时暂存，点阅读页顶部的下载图标可离线保留。分组和置顶可单独同步。开启阅读统计后，将同步本机历次阅读的书名、日期和时长。书源规则默认关闭，开启后会同步完整规则、启停和删除操作。请检查规则中是否含有私密信息。",13,SUB,false);
         help.setLineSpacing(dp(3),1);
         body.addView(help);
         gap(body,18);
@@ -176,7 +176,7 @@ public final class CloudActivity extends Page {
         if(!checked) {
             DavAccount.disableHttp(this,DavEndpoint.normalize(address,true));
             status.setText(DavEndpoint.DISABLED);
-            status.setTextColor(0xff9d3a26);
+            status.setTextColor(Page.ERROR);
             return;
         }
         try {
@@ -220,7 +220,7 @@ public final class CloudActivity extends Page {
                 if(isDestroyed()) return;
                 busy(false);
                 status.setText(s);
-                status.setTextColor(ok?GREEN:0xff9d3a26);
+                status.setTextColor(ok?GREEN:Page.ERROR);
                 if(scroll.getScrollY()>status.getBottom()) message(s);
             });
             return;
@@ -238,7 +238,7 @@ public final class CloudActivity extends Page {
         }
         busy(false);
         status.setText(text);
-        status.setTextColor(ok?GREEN:0xff9d3a26);
+        status.setTextColor(ok?GREEN:Page.ERROR);
         if(!account.id.isEmpty()) {
             disconnect.setVisibility(View.VISIBLE);
             if(savedAddress.equals(url.getText().toString().trim())) password.setHint("已保存，留空沿用");
@@ -249,7 +249,7 @@ public final class CloudActivity extends Page {
     }
     void choiceResult(String text,boolean ok) {
         status.setText(text);
-        status.setTextColor(ok?GREEN:0xff9d3a26);
+        status.setTextColor(ok?GREEN:Page.ERROR);
         conflicts();
         scroll.post(()->scroll.scrollTo(0,0));
     }

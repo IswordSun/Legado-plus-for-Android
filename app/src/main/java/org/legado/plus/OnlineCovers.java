@@ -32,9 +32,7 @@ final class OnlineCovers {
     private static long diskBytes=-1;
     private static int diskFiles;
     private static final LruCache<String,Long> RETRY=new LruCache<>(128);
-    private static final LruCache<String,Bitmap> MEMORY=new LruCache<String,Bitmap>(4*1024*1024) {
-        @Override protected int sizeOf(String key,Bitmap bitmap) { return bitmap.getAllocationByteCount(); }
-    };
+    private static final CoverCache MEMORY=new CoverCache();
     static { NETWORK.allowCoreThreadTimeOut(true); }
 
     private final Context app;
@@ -84,9 +82,14 @@ final class OnlineCovers {
         covers.load(null);
     }
 
+    private static String key(String account,String source,String site,String version,String url) {
+        return Wire.digest(account+"\n"+source+"\n"+site+"\n"+version+"\n"+url)+".png";
+    }
+    static Bitmap peek(String account,OnlineBook book,String url) {
+        return url.isEmpty()?null:MEMORY.get(key(account,book.source,book.sourceUrl,book.coverVersion,url));
+    }
     private File file(String url) {
-        String key=Wire.digest(account+"\n"+source+"\n"+site+"\n"+version+"\n"+url);
-        return new File(directory,key+".png");
+        return new File(directory,key(account,source,site,version,url));
     }
 
     static File readyFile(Context c,String account,OnlineBook b) {

@@ -363,7 +363,7 @@ final class Dav {
         }
         // Older Kindle releases used a file per hash, without a location record.
         // Only a missing object can fall through. Corruption and access errors must surface.
-        for(String type:new String[]{"epub","txt","mobi","azw3"}) {
+        for(String type:Publication.TYPES.split("\\|")) {
             Books.Book found=download(ROOT+"files_v1/"+hash+"."+type,store,b,type);
             if(found!=null) return found;
         }

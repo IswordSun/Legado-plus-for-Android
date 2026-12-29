@@ -5,6 +5,16 @@ import android.content.Intent;
 
 /** Only compiled by --plus-lab. The lab helper also rejects non-loopback QR data. */
 final class Entry {
+    // Preserve the source URL for the parser while exercising the real request
+    // path against generated pages. The lab network gate still requires loopback.
+    static java.net.URL sourceEndpoint(java.net.URL url) throws java.io.IOException {
+        if(("m.jjwxc.net".equals(url.getHost()) || "www.jjwxc.net".equals(url.getHost())
+                || "i9-static.jjwxc.net".equals(url.getHost()))
+                && "https".equals(url.getProtocol()) && url.getPort()==-1)
+            return new java.net.URL("http://127.0.0.1:18937/"+url.getHost()+url.getFile());
+        return url;
+    }
+
     // Generated rows for legacy group and reading UI tests. No packaged story files.
     static void prepareShelf(HomeActivity home,Books books,android.content.SharedPreferences prefs,
                              java.util.concurrent.Executor io) {
@@ -29,9 +39,14 @@ final class Entry {
         DavReplay.launch(home);
         String code = intent.getStringExtra("labPair");
         intent.removeExtra("labPair");
+        String selected=intent.getStringExtra("labSource");
+        intent.removeExtra("labSource");
         if (code != null && code.startsWith("http://127.0.0.1:") && code.length() <= 128) {
-            home.startActivity(new Intent(home, org.legado.companion.MainActivity.class)
-                    .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP).putExtra("labPair", code));
+            Intent target=new Intent(home, org.legado.companion.MainActivity.class)
+                    .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP).putExtra("labPair", code);
+            if(selected==null) home.startActivity(target);
+            else home.startActivityForResult(target.setAction("org.legado.plus.SOURCE_LOGIN")
+                    .putExtra("sourceCaption",selected).putExtra("loginHost",""),42);
         }
     }
 }

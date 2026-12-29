@@ -244,9 +244,9 @@ final class BoxClient {
             if(code!=200) throw new Problem("Kindle 上的原书暂不可用");
             String header=http.getHeaderField("Content-Disposition");
             java.util.regex.Matcher match=java.util.regex.Pattern.compile(
-                    "(?i)\\.(txt|epub|mobi|azw3)\"?\\s*$").matcher(header==null?"":header);
+                    Publication.SUFFIXES+"\"?\\s*$").matcher(header==null?"":header);
             if(!match.find()) throw new Problem("这本书的格式暂不支持下载");
-            String type=match.group(1).toLowerCase(java.util.Locale.ROOT);
+            String type=Publication.format("book."+match.group(1));
             try(InputStream in=http.getInputStream()) {
                 books.addCloud(in,url,book.name(),book.author(),false,type);
             } catch(IOException invalid) { throw new Problem("下载中断或原书校验失败，未导入书架"); }

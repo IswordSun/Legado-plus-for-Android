@@ -262,7 +262,7 @@ final class CoverEditor {
 
         if(!state.error.isEmpty()) {
             String message=preview?state.error+"\n已保留上次预览，更改尚未保存。":state.error;
-            TextView error=caption(message,14,0xffa5372e,false);
+            TextView error=caption(message,14,Page.ERROR,false);
             error.setPadding(pad,p.dp(6),pad,p.dp(8));
             error.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
             root.addView(error);

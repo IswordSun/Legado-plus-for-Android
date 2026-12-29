@@ -19,6 +19,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 final class Marks {
     private Marks() {}
     private static final int LIMIT=2048;
+    static final int QUOTE_BYTES=2048;
     private static final String LOCAL="local://[0-9a-f]{64}";
 
     static final class Entry {
@@ -41,12 +42,13 @@ final class Marks {
         }
 
         boolean bookmark() { return start==end; }
+        boolean matchesDocument(String document) { return document.equals(value.optString("document")); }
 
         // Match raw UTF-8 offsets first. After a text change require a unique
         // passage, preferring matching context on both sides, like Kindle.
         int locate(TxtPosition p) {
             if(!chapter.equals(p.chapter)) return -1;
-            if(p.document.equals(value.optString("document"))) {
+            if(matchesDocument(p.document)) {
                 int offset=p.offset(start);
                 if(offset>=0 && (quote.isEmpty() ||
                         (p.bytes(offset)==start && p.body.startsWith(quote,offset)) ||
@@ -98,15 +100,16 @@ final class Marks {
         return entries;
     }
 
-    static String nearby(Context c,String url,JSONObject anchor) {
+    static String nearby(Context c,String url,JSONObject anchor,int fromByte,int toByte,ProgressPreview.Page page) {
+        if(fromByte<0) return "";
         int at=anchor.optInt("offset"),best=3073;
         String quote="";
         try {
             for(Entry e:list(c,url)) {
-                if(e.bookmark() || e.quote.trim().isEmpty() || !e.chapter.equals(anchor.optString("chapter"))
+                if(e.start<fromByte || e.end>toByte || e.bookmark() || e.quote.trim().isEmpty() || !e.chapter.equals(anchor.optString("chapter"))
                         || !e.value.optString("document").equals(anchor.optString("document"))) continue;
                 int distance=Math.max(0,Math.max(e.start-at,at-e.end));
-                if(distance<best) {
+                if(distance<best && page.visible(e)) {
                     quote=e.quote;
                     best=distance;
                 }
@@ -170,13 +173,22 @@ final class Marks {
         return found;
     }
 
-    static synchronized boolean add(Context c,String url,TxtPosition p,int from,int to,String note)
+    static boolean add(Context c,String url,TxtPosition p,int from,int to,String note) throws JSONException {
+        return add(c,url,p,from,to,note,p.body.length());
+    }
+
+    static synchronized boolean add(Context c,String url,TxtPosition p,int from,int to,String note,int excerptEnd)
             throws JSONException {
-        if(from<0 || to<from || to>p.body.length() || !url.equals(p.owner))
+        if(from<0 || to<from || to>excerptEnd || excerptEnd>p.body.length() || !url.equals(p.owner))
             throw new JSONException("无效位置");
         int start=p.bytes(from),end=p.bytes(to);
         if(start<0 || end<start) throw new JSONException("无效位置");
         String quote=from==to?p.bookmarkQuote(start):p.body.substring(from,to);
+        if(from==to && quote.length()>excerptEnd-from) {
+            int length=excerptEnd-from;
+            while(length>0 && Character.isWhitespace(quote.charAt(length-1))) length--;
+            quote=quote.substring(0,length);
+        }
         String nonce=UUID.randomUUID().toString().replace("-","");
         JSONObject mark=new JSONObject().put("chapter",p.chapter).put("document",p.document)
                 .put("start",start).put("end",end).put("quote",quote).put("note",note)
@@ -233,7 +245,7 @@ final class Marks {
         if(local!=null) check(chapter.startsWith(local+"/")
                 && chapter.substring(local.length()+1).matches("[0-9]{1,10}"));
         int start=number(mark,"start"),end=number(mark,"end");
-        String quote=field(mark,"quote",2048);
+        String quote=field(mark,"quote",QUOTE_BYTES);
         check(end>=start && (start==end || size(quote)==end-start));
         field(mark,"note",256);
         for(String key:new String[]{"before","after"})

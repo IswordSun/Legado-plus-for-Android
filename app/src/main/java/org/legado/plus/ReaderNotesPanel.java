@@ -45,16 +45,19 @@ final class ReaderNotesPanel {
         }
     }
     record State(String kind,String query,int first,int top,String anchor,Step step,
-                 String revision,int scroll,String draft,int cursor,Selection range) {
+                 String revision,int scroll,String draft,int cursor,Selection range,boolean fromText) {
+        static State detail(String revision) {
+            return new State("全部","",0,0,revision,Step.DETAIL,revision,0,"",0,null,true);
+        }
         static State writing(TxtPosition page,int from,int to,Marks.Entry entry) {
             String note=entry==null?"":entry.note,rev=entry==null?"":entry.revision;
             Selection where=new Selection(page.chapter,page.document,from,to,page.body.substring(from,to));
-            return new State("全部","",0,0,rev,Step.EDIT,rev,0,note,note.length(),where);
+            return new State("全部","",0,0,rev,Step.EDIT,rev,0,note,note.length(),where,false);
         }
     }
     private Selection range;
+    private boolean fromText;
     private static final String[] KINDS={"全部","书签","划线","笔记"};
-    private static final int RED=0xffa43d27;
     private final BookActivity page;
     private final Actions actions;
     private final TextView[] tabs=new TextView[KINDS.length];
@@ -91,6 +94,7 @@ final class ReaderNotesPanel {
                 break;
             }
             if(selected!=null || state.range!=null && state.revision.isEmpty()) {
+                fromText=state.fromText;
                 range=state.range;
                 step=state.step;
                 draft=state.draft;
@@ -105,7 +109,7 @@ final class ReaderNotesPanel {
         remember();
         // Returning from the system picker must never reopen the export prompt.
         return new State(kind,query,first,top,anchor,step==Step.EXPORT?Step.LIST:step,
-                selected==null?"":selected.entry().revision,scroll,draft,cursor,range);
+                selected==null?"":selected.entry().revision,scroll,draft,cursor,range,fromText);
     }
 
     private void remember() {
@@ -121,10 +125,12 @@ final class ReaderNotesPanel {
         }
     }
 
+    boolean listing() {return window!=null && step==Step.LIST;}
+
     void refresh(List<Item> latest) {
         // Never discard an active draft, a deletion prompt or the export
         // selection because a sync completed in the background.
-        if(window==null || step!=Step.LIST) return;
+        if(!listing()) return;
         if(list==null || latest.isEmpty()) { replace(latest); return; }
         remember();
         items=latest;
@@ -135,7 +141,7 @@ final class ReaderNotesPanel {
 
     void replace(List<Item> items) {
         if(window==null) return;
-        if(range!=null) { actions.close(); return; }
+        if(range!=null || fromText) { actions.close(); return; }
         remember();
         this.items=items;
         selected=null;
@@ -155,7 +161,7 @@ final class ReaderNotesPanel {
     }
 
     private void back() {
-        if(step==Step.EDIT && range!=null) { actions.close(); return; }
+        if(step==Step.EDIT && range!=null || step==Step.DETAIL && fromText) { actions.close(); return; }
         switch(step) {
             case LIST -> { actions.close(); return; }
             case CLEAR -> step=Step.EDIT;
@@ -173,7 +179,7 @@ final class ReaderNotesPanel {
     private void render() {
         dismiss();
         if(page.isFinishing() || page.isDestroyed()) return;
-        Dialog d=window=new Dialog(page,android.R.style.Theme_Material_Light_Dialog_NoActionBar);
+        Dialog d=window=new Dialog(page,Page.dialogTheme);
         d.setCanceledOnTouchOutside(false);
         d.setOnCancelListener(v->{ if(window==d) back(); });
         d.getWindow().setBackgroundDrawable(page.fill(PAPER,22));
@@ -191,7 +197,7 @@ final class ReaderNotesPanel {
             case DELETE, CLEAR -> confirmation(root);
             case EXPORT -> formats(root);
         }
-        d.show();
+        ReaderDisplay.show(d);
         if(step==Step.EDIT && range!=null) {
             field.requestFocus();
             d.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE |
@@ -201,7 +207,7 @@ final class ReaderNotesPanel {
         var screen=page.getResources().getDisplayMetrics();
         int w=host.getWidth()>0?host.getWidth():screen.widthPixels;
         int h=host.getHeight()>0?host.getHeight():screen.heightPixels;
-        boolean full=list!=null || step==Step.DETAIL || step==Step.EDIT;
+        boolean full=list!=null || step==Step.DETAIL && !fromText || step==Step.EDIT;
         d.getWindow().setLayout(Math.max(1,Math.min(w-page.dp(24),page.dp(full?582:440))),
                 full?Math.max(1,Math.min(h-page.dp(72),page.dp(step==Step.EDIT?428:654))):AUTO);
     }
@@ -396,7 +402,7 @@ final class ReaderNotesPanel {
             row.setBackgroundColor(item==selected?SOFT:PAPER);
             TextView title=(TextView)row.getChildAt(0),note=(TextView)row.getChildAt(2);
             title.setText(item.kind()+" · "+(item.chapter()<0?"原章节不可用":item.title()));
-            title.setTextColor(item.chapter()<0?RED:GREEN);
+            title.setTextColor(item.chapter()<0?Page.ERROR:GREEN);
             ((TextView)row.getChildAt(1)).setText(quote(item).replace('\n',' '));
             note.setText(item.entry().note);
             note.setVisibility(item.entry().note.isEmpty()?View.GONE:View.VISIBLE);
@@ -406,7 +412,7 @@ final class ReaderNotesPanel {
 
     private String quote(Item item) {
         if(!item.entry().quote.isEmpty()) return item.entry().quote;
-        return item.chapter()<0?"无摘录":"第 "+(item.chapter()+1)+" 页";
+        return item.fixed()?"第 "+(item.chapter()+1)+" 页":"无摘录";
     }
 
     private LinearLayout body(LinearLayout root,boolean fill) {
@@ -420,19 +426,20 @@ final class ReaderNotesPanel {
 
     private void details(LinearLayout root) {
         LinearLayout head=heading(root,selected.kind()+"详情");
-        link(head,"删除",RED,()->{ remember();step=Step.DELETE;render(); });
-        link(head,"返回",GREEN,this::back);
-        LinearLayout body=body(root,true);
+        link(head,"删除",Page.ERROR,()->{ remember();step=Step.DELETE;render(); });
+        link(head,fromText?"关闭":"返回",GREEN,this::back);
+        LinearLayout body=body(root,!fromText);
         detail=(ScrollView)body.getParent();
         if(scroll>0) {
             ScrollView view=detail;
             int y=scroll;
             view.post(()->view.scrollTo(0,y));
         }
-        boolean valid=selected.chapter()>=0;
-        body.addView(page.label(valid?selected.title():"原章节不可用，仍可导出",15,valid?GREEN:RED,true));
+        boolean valid=selected.chapter()>=0 && !fromText;
+        body.addView(page.label(valid || fromText?selected.title():"原章节不可用，仍可导出",15,valid || fromText?GREEN:Page.ERROR,true));
         page.gap(body,10);
         TextView full=page.label(quote(selected),16,INK,false);
+        full.setTextIsSelectable(true);
         full.setLineSpacing(page.dp(4),1);
         body.addView(full,FULL,AUTO);
         if(!selected.entry().note.isEmpty()) {
@@ -499,10 +506,10 @@ final class ReaderNotesPanel {
             String value=field.getText().toString().trim();
             int bytes=value.getBytes(UTF_8).length;
             size.setText(bytes+" / 256 字节");
-            size.setTextColor(bytes>256?RED:SUB);
+            size.setTextColor(bytes>256?Page.ERROR:SUB);
             boolean remove=value.isEmpty() && !original.isEmpty();
             save.setText(remove?"只删笔记":"保存");
-            save.setTextColor(remove?RED:GREEN);
+            save.setTextColor(remove?Page.ERROR:GREEN);
         };
         watch(update);
         update.run();
@@ -532,7 +539,7 @@ final class ReaderNotesPanel {
             if(keepLine) actions.edit(selected,"");
             else actions.delete(selected);
         }));
-        yes.setBackground(page.fill(RED,15));
+        yes.setBackground(page.fill(Page.ERROR,15));
         page.add(bar,yes,0,AUTO,1);
         root.addView(bar,FULL,AUTO);
     }

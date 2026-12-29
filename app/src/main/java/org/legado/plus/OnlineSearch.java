@@ -4,6 +4,7 @@ package org.legado.plus;
 import android.app.AlertDialog;
 import android.content.Context;
 import android.os.Build;
+import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.InputFilter;
@@ -37,6 +38,16 @@ final class OnlineSearch {
     static { IO.allowCoreThreadTimeOut(true); }
     private static final Handler MAIN=new Handler(Looper.getMainLooper());
 
+    private record Failure(String message,SourceSessions.LoginRequired login) {}
+    private record Retry(SourceSessions.LoginRequired login,Item source,boolean introduction) {}
+    // Only a detached session may wait here. Never save a query, website data,
+    // an Activity or its continuation in the system state.
+    private static final String LOGIN_KEY="onlineSearchLogin";
+    private record Waiting(Session session,Retry retry) {}
+    private static final LoginSlot<Waiting> waiting=new LoginSlot<>(LOGIN_KEY);
+    private Retry retry;
+    record Draft(String account,String key,String query) {}
+    private record Choices(List<Item> rows,String key) {}
     private enum Action { ADD, READ, DOWNLOAD }
     private interface Job<T> { T run() throws IOException; }
 
@@ -50,17 +61,23 @@ final class OnlineSearch {
         final List<Future<?>> tasks=new ArrayList<>();
         List<Item> sources;
         Item scope;
+        String scopeKey;
+        boolean needsChoice;
+        SearchSourcePicker.Filter choosing;
         String query="",term="",error="";
         int first,offset,detailFirst,detailTop;
         final List<JSONObject> hits=new ArrayList<>();
         final Set<String> seen=new HashSet<>();
         final Map<Item,Integer> pending=new LinkedHashMap<>(),failed=new LinkedHashMap<>();
-        final Map<Item,String> errors=new LinkedHashMap<>();
+        final Map<Item,Failure> errors=new LinkedHashMap<>();
+        SourceSessions.LoginRequired detailLogin;
         int remaining;
         JSONObject selected,info;
         JSONArray chapters;
-        boolean expanded,added,adding;
-        Books.Book open;
+        boolean expanded,adding,loadingIntro;
+        Books.Book existing,open;
+        Set<String> shelf=new HashSet<>();
+        Future<?> indexing;
         boolean download;
         int chapter;
 
@@ -72,19 +89,25 @@ final class OnlineSearch {
         void draw() { if(view!=null) view.render(); }
         void cancel() {
             generation++;
+            loadingIntro=false;
+            if(indexing!=null) { indexing.cancel(true); indexing=null; }
             for(Future<?> task:tasks) task.cancel(true);
             tasks.clear();
             remaining=0;
         }
-        <T> void run(Job<T> job,Consumer<T> done,Consumer<String> fail) {
+        <T> void run(Job<T> job,Consumer<T> done,Consumer<Failure> fail) {
+            run(IO,job,done,fail);
+        }
+        <T> void run(ThreadPoolExecutor queue,Job<T> job,Consumer<T> done,Consumer<Failure> fail) {
             int token=generation;
-            tasks.add(IO.submit(()->{
+            tasks.add(queue.submit(()->{
                 try {
                     T result=job.run();
                     MAIN.post(()->{ if(token==generation && current()) done.accept(result); });
                 } catch(Exception e) {
                     String message=(e instanceof Dav.Problem || e instanceof Online.Problem)?e.getMessage():"请求未完成，请检查网络和书源规则后重试。";
-                    MAIN.post(()->{ if(token==generation && current()) fail.accept(message); });
+                    Failure failure=new Failure(message,e instanceof SourceSessions.LoginRequired login?login:null);
+                    MAIN.post(()->{ if(token==generation && current()) fail.accept(failure); });
                 }
             }));
         }
@@ -92,10 +115,23 @@ final class OnlineSearch {
             cancel();
             error="";
             draw();
-            run(()->new Online(app).enabled(),rows->{
-                sources=rows;
+            String key=scopeKey;
+            run(SearchScope.IO,()->new Choices(new Online(app).enabled(),
+                    key==null?SearchScope.read(app,account):key),choices->{
+                sources=choices.rows();
+                scopeKey=choices.key();
+                scope=null;
+                for(Item item:sources) if(item.version.equals(scopeKey)) {
+                    scope=item;
+                    break;
+                }
+                needsChoice=scope==null && !scopeKey.isEmpty();
                 draw();
             },this::fail);
+        }
+        void fail(Failure failure) {
+            detailLogin=failure.login;
+            fail(failure.message);
         }
         void fail(String message) {
             adding=false;
@@ -112,20 +148,37 @@ final class OnlineSearch {
             failed.clear();
             errors.clear();
         }
+        void indexShelf() {
+            if(selected!=null || term.isEmpty() || indexing!=null) return;
+            int token=generation;
+            indexing=IO.submit(()->{
+                Set<String> ids=Online.shelfIds(app);
+                MAIN.post(()->{
+                    if(token!=generation || !current()) return;
+                    indexing=null;
+                    if(shelf.equals(ids)) return;
+                    shelf=ids;
+                    if(view!=null && selected==null && choosing==null) view.results.notifyDataSetChanged();
+                });
+            });
+        }
         void search(String text) {
+            if(needsChoice || !current()) return;
             clear();
             term=query=text;
             if(scope==null) for(Item item:sources) pending.put(item,1);
             else pending.put(scope,1);
             more(false);
         }
-        void more(boolean retry) {
+        void more(boolean retry) { more(retry,null); }
+        void more(boolean retry,Item only) {
             cancel();
             error="";
             // A retry must not query additional sources or fetch unrelated pages.
             Map<Item,Integer> queue=retry?failed:pending;
             Map<Item,Integer> batch=new LinkedHashMap<>();
             for(Map.Entry<Item,Integer> row:queue.entrySet()) {
+                if(only!=null && row.getKey()!=only) continue;
                 batch.put(row.getKey(),row.getValue());
                 if(batch.size()==BATCH) break;
             }
@@ -137,20 +190,29 @@ final class OnlineSearch {
             draw();
             String keyword=term;
             run(()->new Online(app),online->{
+                // DAV can replace a selected rule while the search field is open.
+                // Rebuild the choices without submitting to the replacement.
+                if(scope!=null && !online.includes(account,scope)) {
+                    clear();
+                    choosing=null;
+                    sources=null;
+                    load();
+                    return;
+                }
                 for(Map.Entry<Item,Integer> row:batch.entrySet()) {
                     Item item=row.getKey();
                     int page=row.getValue();
-                    run(()->online.search(item.url,keyword,page),
+                    run(()->online.search(account,item,keyword,page),
                             result->finish(item,page,result,null),message->finish(item,page,null,message));
                 }
             },message->{ remaining=0; fail(message); });
         }
-        void finish(Item source,int page,JSONObject result,String message) {
+        void finish(Item source,int page,JSONObject result,Failure failure) {
             remaining--;
             pending.remove(source);
             if(result==null) {
                 failed.put(source,page);
-                errors.put(source,message);
+                errors.put(source,failure);
             } else {
                 JSONArray items=result.optJSONArray("items");
                 int before=hits.size();
@@ -160,55 +222,65 @@ final class OnlineSearch {
                 }
                 if(hits.size()>before && result.optBoolean("hasMore")) pending.put(source,page+1);
             }
-            if(view!=null) view.updateResults();
+            if(view!=null && choosing==null) view.updateResults();
         }
         void detail(JSONObject hit) {
             selected=hit;
             detailFirst=detailTop=0;
-            expanded=added=false;
-            loadDetail();
+            expanded=false;
+            loadDetail(false);
         }
-        void loadDetail() {
+        void loadDetail(boolean retry) {
             cancel();
+            detailLogin=null;
             error="";
             draw();
-            JSONObject hit=selected;
-            run(()->new Online(app),online->{
-                if(info!=null) loadToc(online,info);
-                else run(()->online.info(hit),book->{ info=book; draw(); loadToc(online,book); },this::fail);
+            JSONObject hit=selected,previous=info;
+            run(()->new Online(app).searchDetail(hit,previous,retry),detail->{
+                existing=detail.existing();
+                info=detail.info();
+                chapters=detail.chapters();
+                draw();
+                if(chapters==null) {
+                    JSONObject book=info;
+                    run(()->new Online(app).toc(book),rows->{
+                        if(rows.length()==0) { fail("目录中没有可读章节。"); return; }
+                        chapters=rows;
+                        draw();
+                    },this::fail);
+                }
             },this::fail);
         }
-        void loadToc(Online online,JSONObject book) {
-            run(()->online.contains(book),inShelf->{
-                added=inShelf;
-                run(()->online.toc(book),rows->{
-                    if(rows.length()==0) { fail("目录中没有可读章节。"); return; }
-                    chapters=rows;
-                    draw();
-                },this::fail);
-            },this::fail);
+        void introduction() {
+            if(loadingIntro || adding || existing==null || existing.online==null) return;
+            loadingIntro=true;
+            detailLogin=null;
+            error="";
+            draw();
+            Books.Book current=existing;
+            run(()->{
+                Online online=new Online(app);
+                online.loadIntroduction(current);
+                Books.Book updated=new Books(app).local(current.id);
+                if(updated==null || updated.intro.isEmpty()) throw new Online.Problem("此书暂无简介");
+                return updated;
+            },updated->{ existing=updated; loadingIntro=false; draw(); },
+                problem->{ loadingIntro=false; fail(problem); });
         }
         void save(Action action,int index) {
             if(adding || chapters==null) return;
             cancel();
             adding=true;
+            detailLogin=null;
             error="";
             draw();
             JSONObject book=info;
             JSONArray toc=chapters;
-            run(()->{
-                // Use the current local position and avoid rewriting an unchanged
-                // catalogue (or starting a shelf sync) just to display a range.
-                if(action==Action.DOWNLOAD) {
-                    String id="cloud://"+Wire.bindingId(book.optString("source"),book.optString("bookUrl"));
-                    Books.Book item=new Books(app).local(id);
-                    if(item!=null && item.online!=null && item.online.catalog.equals(Wire.digest(toc.toString())))
-                        return item;
-                }
-                return new Online(app).add(book,toc);
-            },stored->{
+            Books.Book expected=existing;
+            run(()->new Online(app).useDetail(book,toc,expected),stored->{
                 adding=false;
-                added=true;
+                existing=stored;
+                shelf.add(stored.id);
                 if(action!=Action.ADD) { open=stored; chapter=index; download=action==Action.DOWNLOAD; }
                 draw();
             },this::fail);
@@ -227,6 +299,59 @@ final class OnlineSearch {
     private BaseAdapter results;
     private AlertDialog picker;
 
+    OnlineSearch(HomeActivity page,Draft draft) {
+        this(page,false);
+        if(draft!=null && state.account.equals(draft.account())) {
+            state.scopeKey=draft.key();
+            state.query=draft.query();
+        }
+    }
+    Draft draft() {
+        remember();
+        return new Draft(state.account,state.scopeKey,state.query);
+    }
+
+    void saveLogin(Bundle out) {
+        if(state.view!=null || !state.current()) return;
+        if(retry!=null && p.awaiting(retry.login())) waiting.save(out,new Waiting(state,retry));
+        else if(p.loginAction() instanceof DownloadPanel.Resume) waiting.save(out,new Waiting(state,null));
+    }
+    void restoreLogin(Bundle saved) {
+        String id=saved.getString(LOGIN_KEY);
+        if(id==null) return;
+        Waiting previous=waiting.take(saved);
+        if(previous==null) {
+            p.message("原搜索已结束，请重新搜索");
+            return;
+        }
+        if(!previous.session().current() || (previous.retry()==null
+                ? !(p.loginAction() instanceof DownloadPanel.Resume) : !previous.retry().login().current(p))) {
+            p.message("书源或账号已变化，请重新搜索");
+            return;
+        }
+        state=previous.session();
+        retry=previous.retry();
+        if(retry!=null) p.awaitLogin(retry.login(),this::resumeLogin);
+    }
+
+    private void signIn(Retry target) {
+        remember();
+        hide();
+        if(p.loginThen(target.login(),this::resumeLogin)) retry=target;
+    }
+    private void resumeLogin(boolean ok) {
+        Retry target=retry;
+        retry=null;
+        if(!ok || target==null || state.view!=this || !state.current()) return;
+        if(target.source()!=null) {
+            Failure failure=state.errors.get(target.source());
+            if(failure!=null && failure.login()==target.login()) state.more(true,target.source());
+        } else if(state.detailLogin==target.login()) {
+            if(target.introduction()) state.introduction();
+            else state.loadDetail(true);
+        }
+    }
+
     OnlineSearch(HomeActivity page,boolean restore) {
         p=page;
         pad=p.dp(p.getResources().getConfiguration().screenWidthDp<360?14:20);
@@ -244,11 +369,14 @@ final class OnlineSearch {
     }
 
     void show(LinearLayout root) {
+        if(waiting.peek()!=null && waiting.peek().session()==state) waiting.clear();
         if(!state.current()) {
+            retry=null;
             close();
             state=new Session(p);
         }
         if(state.view==this) {
+            state.indexShelf();
             // A background sync may have brought in the first enabled source.
             if(state.sources!=null && state.sources.isEmpty()) {
                 state.sources=null;
@@ -283,12 +411,20 @@ final class OnlineSearch {
         p.getSystemService(InputMethodManager.class).hideSoftInputFromWindow(screen.getWindowToken(),0);
     }
     boolean back() {
+        if(state.choosing!=null) {
+            hide();
+            state.choosing=null;
+            render();
+            return true;
+        }
         if(state.adding) return true;
         if(state.selected==null) { close(); return false; }
         state.cancel();
         state.error="";
         state.selected=state.info=null;
         state.chapters=null;
+        state.existing=null;
+        state.detailLogin=null;
         render();
         return true;
     }
@@ -327,7 +463,9 @@ final class OnlineSearch {
         tile.setElevation(p.dp(1));
         tile.setLayoutParams(new LinearLayout.LayoutParams(p.dp(width),p.dp(width*1.44f)));
         tile.addView(new Art(p,row.optString("name")),new FrameLayout.LayoutParams(-1,-1));
-        if(!row.optString("coverUrl").isEmpty())
+        if(row==state.info && state.existing!=null)
+            CloudCovers.bind(p,state.existing,tile);
+        else if(!row.optString("coverUrl").isEmpty())
             CloudCovers.layer(p,tile,image->OnlineCovers.bind(image,row));
         return tile;
     }
@@ -341,13 +479,18 @@ final class OnlineSearch {
         busy.setIndeterminate(true);
         busy.setVisibility(View.INVISIBLE);
         screen.addView(busy,FULL,p.dp(3));
-        if(state.selected==null) search();
+        if(state.choosing!=null) {
+            top("选择书源","返回在线搜书");
+            new SearchSourcePicker(p,state.account,state.sources,state.scopeKey,
+                    state.choosing,this::selectSource).show(screen,pad);
+        }
+        else if(state.selected==null) search();
         else details();
         if(state.open!=null) {
             Books.Book book=state.open;
             state.open=null;
             if(state.download) p.downloads(book);
-            else p.openOnline(book,state.chapter);
+            else p.openOnline(book,book.cloudState==3?-1:state.chapter);
         }
     }
 
@@ -416,7 +559,7 @@ final class OnlineSearch {
         LinearLayout scope=p.row();
         scope.addView(new Glyph(p,"tune",GREEN,16),p.dp(20),p.dp(48));
         p.gap(scope,6);
-        String selected=state.scope==null?"全部书源":state.scope.name;
+        String selected=state.needsChoice?"选择书源":state.scope==null?"全部书源":state.scope.name;
         TextView source=p.line(selected,14,GREEN,true);
         source.setMaxWidth(p.dp(Math.max(90,p.getResources().getConfiguration().screenWidthDp/3)));
         scope.addView(source);
@@ -446,15 +589,26 @@ final class OnlineSearch {
             public long getItemId(int i) { return i; }
             public View getView(int pos,View recycled,ViewGroup parent) {
                 JSONObject hit=getItem(pos);
-                if(recycled!=null && recycled.getTag()==hit) return recycled;
+                boolean saved=state.shelf.contains(Online.id(hit));
+                if(recycled!=null && recycled.getTag()==hit && recycled.isActivated()==saved) return recycled;
                 LinearLayout item=inset();
                 item.setTag(hit);
+                item.setActivated(saved);
                 LinearLayout body=p.row();
                 body.setPadding(0,p.dp(14),0,p.dp(14));
                 body.addView(art(hit,54));
                 p.gap(body,15);
                 LinearLayout col=p.column();
-                col.addView(limited(hit.optString("name"),17,INK,2,true));
+                LinearLayout heading=p.row();
+                p.add(heading,limited(hit.optString("name"),17,INK,2,true),0,AUTO,1);
+                if(saved) {
+                    p.gap(heading,8);
+                    TextView badge=p.line("已在书架",12,GREEN,true);
+                    badge.setBackground(p.fill(SOFT,6));
+                    badge.setPadding(p.dp(6),p.dp(3),p.dp(6),p.dp(3));
+                    heading.addView(badge,AUTO,AUTO);
+                }
+                col.addView(heading);
                 String byline=join(hit,"author","kind");
                 if(!byline.isEmpty()) {
                     p.gap(col,5);
@@ -478,6 +632,7 @@ final class OnlineSearch {
         });
         p.add(screen,list,FULL,0,1);
         updateResults();
+        state.indexShelf();
         list.setSelectionFromTop(state.first,state.offset);
     }
 
@@ -496,6 +651,7 @@ final class OnlineSearch {
         p.getSystemService(InputMethodManager.class).hideSoftInputFromWindow(screen.getWindowToken(),0);
     }
     private void submit() {
+        if(state.needsChoice) { choose(); return; }
         String keyword=input.getText().toString().trim();
         if(keyword.isEmpty()) {
             input.requestFocus();
@@ -507,25 +663,21 @@ final class OnlineSearch {
     }
     private void choose() {
         hide();
-        String[] labels=new String[state.sources.size()+1];
-        labels[0]="全部书源";
-        int selected=0;
-        for(int i=1;i<labels.length;i++) {
-            Item item=state.sources.get(i-1);
-            labels[i]=item.name;
-            if(item==state.scope) selected=i;
+        remember();
+        state.choosing=new SearchSourcePicker.Filter();
+        render();
+    }
+    private void selectSource(Item item) {
+        hide();
+        state.choosing=null;
+        if(item!=state.scope || state.needsChoice) {
+            state.clear();
+            state.needsChoice=false;
+            state.scope=item;
+            state.scopeKey=item==null?SearchScope.ALL:item.version;
+            if(state.current()) SearchScope.remember(state.app,state.account,state.scopeKey);
         }
-        picker=new AlertDialog.Builder(p).setTitle("选择书源")
-                .setSingleChoiceItems(labels,selected,(d,index)->{
-                    d.dismiss();
-                    Item item=index==0?null:state.sources.get(index-1);
-                    if(item==state.scope) return;
-                    remember();
-                    state.clear();
-                    state.scope=item;
-                    render();
-                }).setNegativeButton("取消",null).show();
-        picker.setOnDismissListener(d->picker=null);
+        render();
     }
 
     private void updateResults() {
@@ -533,14 +685,17 @@ final class OnlineSearch {
         boolean searching=state.remaining>0;
         stop.setVisibility(searching?View.VISIBLE:View.GONE);
         busy.setVisibility(searching?View.VISIBLE:View.INVISIBLE);
-        status.setText(state.term.isEmpty()?(state.scope==null?state.sources.size()+" 个可用书源":"仅搜此书源"):
+        status.setText(state.needsChoice?"请重新选择":state.term.isEmpty()?(state.scope==null?state.sources.size()+" 个可用书源":"仅搜此书源"):
                 (searching?"搜索中 · ":"")+"找到 "+count+" 本");
         feedback.removeAllViews();
         p.gap(feedback,16);
-        if(state.term.isEmpty()) {
+        if(state.needsChoice) {
+            feedback.addView(p.label(SearchScope.INVALID.equals(state.scopeKey)?
+                    "无法读取上次的搜书范围，请重新选择书源。":"原书源已停用、移除或更新，请重新选择书源。",15,INK,true));
+        } else if(state.term.isEmpty()) {
             feedback.addView(p.label("输入书名或作者，搜索已启用的书源。",15,INK,true));
             p.gap(feedback,8);
-            String note=state.scope==null?"搜索时会把关键词发送给所选书源。可点「全部书源」改用单个书源。":"本次搜索只向选中的书源发送关键词。";
+            String note=state.scope==null?"搜索时会把关键词发送给所选书源。可点「全部书源」改用单个书源。":"关键词只发给这个书源。下次搜书会保留此选择。";
             if(state.scope==null && state.sources.size()>BATCH) note+="每次最多搜索 "+BATCH+" 个书源。";
             feedback.addView(p.label(note,14,SUB,false));
         } else if(!searching) {
@@ -552,9 +707,13 @@ final class OnlineSearch {
             }
             if(!state.failed.isEmpty() && count<MAX_HITS) {
                 Item example=state.failed.keySet().iterator().next();
-                String message=state.failed.size()==1?example.name+" · "+state.errors.get(example):
+                String message=state.failed.size()==1?example.name+" · "+state.errors.get(example).message:
                         state.failed.size()+" 个书源未完成搜索";
                 feedback.addView(limited(message,14,SUB,3,false));
+                List<Item> locked=new ArrayList<>();
+                for(Item item:state.failed.keySet()) if(state.errors.get(item).login!=null) locked.add(item);
+                if(!locked.isEmpty()) feedback.addView(link(locked.size()==1?"登录后重试":"选择书源登录",
+                        ()->chooseLogin(locked)),FULL,AUTO);
                 feedback.addView(link("重试",()->more(true)),FULL,AUTO);
             }
             if(count>=MAX_HITS) {
@@ -566,6 +725,19 @@ final class OnlineSearch {
         }
         p.gap(feedback,18);
         results.notifyDataSetChanged();
+    }
+    private void chooseLogin(List<Item> locked) {
+        if(locked.size()==1) { login(locked.get(0)); return; }
+        String[] names=new String[locked.size()];
+        for(int i=0;i<names.length;i++) names[i]=locked.get(i).name;
+        picker=new AlertDialog.Builder(p).setTitle("选择书源登录")
+                .setItems(names,(d,i)->login(locked.get(i))).setNegativeButton("取消",null).show();
+        picker.setOnDismissListener(d->picker=null);
+    }
+    private void login(Item item) {
+        Failure failure=state.errors.get(item);
+        if(failure==null || failure.login==null) return;
+        signIn(new Retry(failure.login,item,false));
     }
     private void more(boolean failed) {
         remember();
@@ -595,7 +767,7 @@ final class OnlineSearch {
         caption.addView(tag,AUTO,AUTO);
         p.add(summary,caption,0,AUTO,1);
         header.addView(summary);
-        String intro=join(row,"intro");
+        String intro=state.existing!=null && !state.existing.intro.isEmpty()?state.existing.intro:join(row,"intro");
         if(!intro.isEmpty()) {
             p.gap(header,18);
             TextView about=limited(intro,15,INK,state.expanded?Integer.MAX_VALUE:4,false);
@@ -615,6 +787,12 @@ final class OnlineSearch {
                         expand.setVisibility(lines.getEllipsisCount(lines.getLineCount()-1)>0?View.VISIBLE:View.GONE);
                 });
             }
+        } else if(state.existing!=null && state.existing.online!=null) {
+            SourceSessions.LoginRequired login=state.detailLogin;
+            TextView fetch=link(state.loadingIntro?"正在获取简介…":login==null?"获取简介":"登录后获取简介",
+                    login==null?state::introduction:()->signIn(new Retry(login,null,true)));
+            fetch.setEnabled(!state.loadingIntro && !state.adding);
+            header.addView(fetch,AUTO,AUTO);
         }
         p.gap(header,20);
         p.rule(header);
@@ -634,7 +812,9 @@ final class OnlineSearch {
         }
         if(!state.error.isEmpty() && count==0) {
             header.addView(p.label(state.error,14,SUB,false));
-            header.addView(link("重试",state::loadDetail),FULL,AUTO);
+            SourceSessions.LoginRequired login=state.detailLogin;
+            if(login!=null) header.addView(link("登录后继续",()->signIn(new Retry(login,null,false))),FULL,AUTO);
+            header.addView(link("重试",()->state.loadDetail(true)),FULL,AUTO);
         } else if(count==0) {
             header.addView(p.label(state.info==null?"正在读取详情…":"正在读取目录…",14,SUB,false));
             busy.setVisibility(View.VISIBLE);
@@ -690,14 +870,15 @@ final class OnlineSearch {
         }
         LinearLayout buttons=p.row();
         buttons.setPadding(pad,p.dp(10),pad,p.dp(12));
-        TextView add=p.button(state.added?"离线下载":"加入书架",false,()->{
+        TextView add=p.button(state.existing!=null?"离线下载":"加入书架",false,()->{
             remember();
-            state.save(state.added?Action.DOWNLOAD:Action.ADD,-1);
+            state.save(state.existing!=null?Action.DOWNLOAD:Action.ADD,-1);
         });
         add.setEnabled(!state.adding);
         p.add(buttons,add,0,AUTO,1);
         p.gap(buttons,12);
-        TextView read=p.button(state.added?"继续阅读":"开始阅读",true,()->{
+        String readTitle=state.existing==null?"开始阅读":state.existing.cloudState==3?"选择进度":"继续阅读";
+        TextView read=p.button(readTitle,true,()->{
             remember();
             state.save(Action.READ,-1);
         });

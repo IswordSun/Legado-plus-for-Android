@@ -1,11 +1,13 @@
 package org.legado.plus;
 
 import android.app.Activity;
+import android.content.Intent;
 import android.content.res.ColorStateList;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.os.Build;
+import android.os.Bundle;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
@@ -15,8 +17,102 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 abstract class Page extends Activity {
-    static final int PAPER=0xfffcfbf7, INK=0xff192f29, GREEN=0xff135b4c,
-            SUB=0xff63716c, SOFT=0xffe8f0e9, LINE=0xffe6e7df, ORANGE=0xffdc7135, WHITE=0xffffffff;
+    private static final int RESUME_SOURCE=731;
+    private SourceSessions.LoginRequired requested;
+    private java.util.function.Consumer<Boolean> continuation;
+    private Integer loginResult;
+    interface LoginAction {
+        void resume(Page host,SourceSessions.LoginRequired login,boolean success);
+    }
+    private record Pending(SourceSessions.LoginRequired login,LoginAction action) {}
+    private static final LoginSlot<Pending> pending=new LoginSlot<>("readerLogin");
+    private Pending handoff;
+
+    @Override protected void onCreate(Bundle saved) {
+        appearance=AppAppearance.load(this);
+        applyPalette(appearance);
+        setTheme(appearance.dark()?R.style.PlusDarkTheme:R.style.PlusTheme);
+        super.onCreate(saved);
+        getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(PAPER));
+        if(Build.VERSION.SDK_INT<35) {
+            getWindow().setStatusBarColor(PAPER);
+            getWindow().setNavigationBarColor(PAPER);
+        }
+        Pending previous=pending.take(saved);
+        if(previous==null) return;
+        if(!previous.login.current(this)) { message("书源或账号已变化，请重试"); return; }
+        handoff=previous;
+        awaitLogin(previous.login,ok->previous.action.resume(this,previous.login,ok));
+    }
+    @Override protected void onSaveInstanceState(Bundle out) {
+        if(handoff!=null) pending.save(out,handoff);
+        super.onSaveInstanceState(out);
+    }
+    LoginAction loginAction() { return handoff==null?null:handoff.action; }
+
+    boolean loginThen(SourceSessions.LoginRequired login,java.util.function.Consumer<Boolean> next) {
+        return loginThen(login,next,null);
+    }
+    boolean loginThen(SourceSessions.LoginRequired login,java.util.function.Consumer<Boolean> next,LoginAction recovery) {
+        if(requested!=null || isFinishing() || isDestroyed()) return false;
+        if(!login.current(this)) { message("书源或账号已变化，请重试"); return false; }
+        if(recovery!=null) handoff=new Pending(login,recovery);
+        awaitLogin(login,next);
+        startActivityForResult(new Intent(this,SourceLoginActivity.class)
+                .putExtra("url",login.url).putExtra("account",login.owner)
+                .putExtra("version",login.version),RESUME_SOURCE);
+        return true;
+    }
+    // Recreated callers reattach to the existing system result without opening another WebView.
+    void awaitLogin(SourceSessions.LoginRequired login,java.util.function.Consumer<Boolean> next) {
+        requested=login;
+        continuation=next;
+    }
+    boolean awaiting(SourceSessions.LoginRequired login) { return requested==login; }
+    @Override protected void onActivityResult(int request,int result,Intent data) {
+        super.onActivityResult(request,result,data);
+        if(request==RESUME_SOURCE && requested!=null) loginResult=result;
+    }
+    @Override protected void onPostResume() {
+        super.onPostResume();
+        if(loginResult==null) return;
+        var login=requested;
+        var next=continuation;
+        boolean ok=loginResult==RESULT_OK;
+        if(handoff!=null && pending.peek()==handoff) pending.clear();
+        handoff=null;
+        loginResult=null;
+        requested=null;
+        continuation=null;
+        if(isFinishing() || isDestroyed()) return;
+        if(login.current(this)) next.accept(ok);
+        else message("书源或账号已变化，请重试");
+    }
+
+    // All native screens in this process share one palette. Resolve it on
+    // the UI thread before constructing any views, also on uiMode changes.
+    AppAppearance appearance;
+    static int PAPER, INK, GREEN, SUB, SOFT, LINE, ORANGE, WHITE, ERROR, SELECTED;
+    static boolean night;
+    static int dialogTheme;
+    private static void applyPalette(AppAppearance a) {
+        PAPER=a.paper();
+        INK=a.ink();
+        GREEN=a.accent();
+        SUB=a.secondary();
+        SOFT=a.soft();
+        WHITE=a.card();
+        SELECTED=a.selection();
+        night=a.dark();
+        LINE=a.original()?0xffe6e7df:AppAppearance.mix(PAPER,INK,night?.18f:.11f);
+        ORANGE=night?0xffffb179:0xffdc7135;
+        ERROR=night?0xffffa18b:0xffa43d27;
+        dialogTheme=a.dialogStyle();
+    }
+    @Override protected void onResume() {
+        super.onResume();
+        if(!appearance.equals(AppAppearance.load(this)) && !isFinishing()) recreate();
+    }
     static final int FULL=-1, AUTO=-2;
     int dp(float n) { return Math.round(n * getResources().getDisplayMetrics().density); }
 
@@ -78,7 +174,7 @@ abstract class Page extends Activity {
     void action(View view, String desc, Runnable fn) {
         if (desc!=null) view.setContentDescription(desc);
         view.setOnClickListener(v->fn.run());
-        view.setForeground(new RippleDrawable(ColorStateList.valueOf(0x20115b42),null,fill(WHITE,14)));
+        view.setForeground(new RippleDrawable(ColorStateList.valueOf((GREEN&0xffffff)|0x20000000),null,fill(0xffffffff,14)));
     }
 
     TextView button(String title, boolean primary, Runnable fn) {

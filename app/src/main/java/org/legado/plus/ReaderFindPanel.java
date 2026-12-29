@@ -32,7 +32,7 @@ import static org.legado.plus.Page.*;
 /** ReaderFind owns the scan across dialog lifetimes. Publish appended hits in batches. */
 final class ReaderFindPanel {
     interface Actions {
-        void start(String query);
+        void start(String query,boolean chapterOnly);
         void stop();
         void resume();
         void choose(int index);
@@ -46,6 +46,7 @@ final class ReaderFindPanel {
     private final Dialog dialog;
     private final EditText field;
     private final TextView button,summary,empty;
+    private final TextView bookTab,chapterTab;
     private final ProgressBar progress;
     private final ListView list;
     private final Results adapter=new Results();
@@ -55,13 +56,13 @@ final class ReaderFindPanel {
     private int selected;
     private int panelHeight;
 
-    ReaderFindPanel(BookActivity page,ReaderFind scan,List<String> titles,int selected,Actions actions) {
+    ReaderFindPanel(BookActivity page,ReaderFind scan,List<String> titles,int selected,boolean canSearchChapter,Actions actions) {
         this.page=page;
         this.scan=scan;
         this.titles=titles;
         this.selected=selected;
         this.actions=actions;
-        dialog=new Dialog(page,android.R.style.Theme_Material_Light_Dialog_NoActionBar);
+        dialog=new Dialog(page,Page.dialogTheme);
         dialog.getWindow().setBackgroundDrawable(page.fill(PAPER,22));
         dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE |
                 (scan.query.isEmpty()?WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE:
@@ -73,7 +74,14 @@ final class ReaderFindPanel {
         root.setPadding(page.dp(16),page.dp(wide?10:5),page.dp(16),page.dp(10));
         root.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
         if(Build.VERSION.SDK_INT>=29) root.setImportantForContentCapture(View.IMPORTANT_FOR_CONTENT_CAPTURE_NO_EXCLUDE_DESCENDANTS);
-        page.add(head,page.line("全书查找",wide?16:19,INK,true),wide?AUTO:0,AUTO,wide?0:1);
+        bookTab=scopeTab("全书查找",false);
+        chapterTab=scopeTab("本章查找",true);
+        if(canSearchChapter) {
+            head.addView(bookTab,page.dp(88),page.dp(48));
+            page.gap(head,4);
+            head.addView(chapterTab,page.dp(88),page.dp(48));
+            if(!wide) page.add(head,new View(page),0,1,1);
+        } else page.add(head,page.line("全书查找",wide?16:19,INK,true),wide?AUTO:0,AUTO,wide?0:1);
         if(wide) page.gap(head,12);
         field=new EditText(page);
         field.setSingleLine();
@@ -111,7 +119,10 @@ final class ReaderFindPanel {
         page.action(close,null,this::close);
         head.addView(close,AUTO,AUTO);
         root.addView(head,FULL,AUTO);
-        if(!wide) root.addView(bar,FULL,AUTO);
+        if(!wide) {
+            page.gap(root,6);
+            root.addView(bar,FULL,AUTO);
+        }
 
         summary=page.label("",13,SUB,false);
         summary.setPadding(0,page.dp(9),0,page.dp(9));
@@ -137,6 +148,30 @@ final class ReaderFindPanel {
     }
 
     String input() { return field.getText().toString(); }
+    private TextView scopeTab(String label,boolean chapterOnly) {
+        TextView tab=page.line(label,15,INK,true);
+        tab.setGravity(Gravity.CENTER);
+        tab.setAutoSizeTextTypeUniformWithConfiguration(11,15,1,android.util.TypedValue.COMPLEX_UNIT_SP);
+        page.action(tab,null,()->{
+            if(closed || chapterOnly==(scan.section!=null)) return;
+            selected=-1;
+            String query=input().trim();
+            if(!query.isEmpty()) hideKeyboard();
+            actions.start(query,chapterOnly);
+        });
+        return tab;
+    }
+
+    private void styleTab(TextView tab,boolean active) {
+        tab.setSelected(active);
+        tab.setTextColor(active?GREEN:SUB);
+        tab.setBackground(active?page.fill(SOFT,14):null);
+    }
+
+    private void hideKeyboard() {
+        page.getSystemService(InputMethodManager.class).hideSoftInputFromWindow(field.getWindowToken(),0);
+    }
+
     void input(String value) {
         field.setText(value);
         field.setSelection(field.length());
@@ -145,14 +180,23 @@ final class ReaderFindPanel {
     void show() {
         if(closed || page.isDestroyed() || page.isFinishing()) return;
         if(!scan.running) field.requestFocus();
-        dialog.show();
+        ReaderDisplay.show(dialog);
         render();
-        if(selected>=0 && selected<rows.size()) list.setSelectionFromTop(selected,0);
+        ReaderFind.Viewport saved=scan.viewport;
+        if(saved!=null && saved.first()>=0 && saved.first()<rows.size()) {
+            // A landscape row can be much shorter. Keep its identity but
+            // don't apply a portrait offset that could hide the whole row.
+            int width=page.getWindow().getDecorView().getWidth();
+            list.setSelectionFromTop(saved.first(),width==saved.width()?saved.offset():0);
+        } else if(selected>=0 && selected<rows.size()) list.setSelectionFromTop(selected,0);
     }
 
     private void fit() {
-        int height=scan.query.isEmpty()?228:scan.running?674:
-                Math.min(674,250+130*Math.min(4,scan.hits.size()));
+        int height=228;
+        if(!scan.query.isEmpty()) {
+            if(scan.section!=null) height=180+80*Math.min(6,Math.max(1,scan.hits.size()));
+            else height=scan.running?674:Math.min(674,250+130*Math.min(4,scan.hits.size()));
+        }
         if(height==panelHeight) return;
         panelHeight=height;
         View host=page.getWindow().getDecorView();
@@ -165,6 +209,14 @@ final class ReaderFindPanel {
     }
 
     void dismiss() {
+        if(closed) return;
+        int first=list.getFirstVisiblePosition();
+        View child=list.getChildAt(0);
+        if(child!=null && first>=0 && first<rows.size() && first<scan.hits.size()
+                && rows.get(first)==scan.hits.get(first)) {
+            scan.viewport=new ReaderFind.Viewport(first,child.getTop()-list.getPaddingTop(),
+                    page.getWindow().getDecorView().getWidth());
+        }
         closed=true;
         list.removeCallbacks(update);
         dialog.dismiss();
@@ -187,11 +239,11 @@ final class ReaderFindPanel {
         if(scan.running) { actions.stop(); return; }
         String query=input().trim();
         if(query.isEmpty()) { field.setError("输入要查找的内容"); return; }
-        page.getSystemService(InputMethodManager.class).hideSoftInputFromWindow(field.getWindowToken(),0);
+        hideKeyboard();
         if(resumable()) actions.resume();
         else {
             selected=-1;
-            actions.start(query);
+            actions.start(query,scan.section!=null);
         }
     }
 
@@ -214,20 +266,32 @@ final class ReaderFindPanel {
         updateButton();
         boolean initial=scan.query.isEmpty();
         fit();
-        String status=initial?(scan.online?"仅查找本机已缓存正文，不会下载章节":"查找本书的正文内容"):
-                "找到 "+scan.total+" 处 · 已查 "+scan.scanned+" / "+scan.chapters+" 章";
+        boolean local=scan.section!=null;
+        if(bookTab.isSelected()==local || chapterTab.isSelected()!=local) {
+            styleTab(bookTab,!local);
+            styleTab(chapterTab,local);
+        }
+        String status;
+        if(local) status="第 "+scan.section.number()+" 章 · "+
+                (initial?"仅查找本章正文":"找到 "+scan.total+" 处");
+        else status=initial?(scan.pdf?"查找 PDF 文字层，跳过纯图片页":
+                scan.online?"仅查找本机已缓存正文，不会下载章节":"查找本书的正文内容"):
+                "找到 "+scan.total+" 处 · 已查 "+scan.coverage();
         if(!initial && !busy && !scan.done && scan.error.isEmpty()) status+=" · 已暂停";
         if(scan.missing>0) status+=" · 未缓存 "+scan.missing+" 章";
-        if(scan.skipped>0) status+=" · 跳过 "+scan.skipped+" 章";
+        if(scan.noText>0) status+=" · "+scan.noText+" 页无文字";
+        if(scan.skipped>0) status+=" · 跳过 "+scan.skipped+(scan.pdf?" 页":" 章");
         if(scan.total>scan.hits.size()) status+=" · 仅列出前 "+scan.hits.size()+" 处";
         if(!scan.error.isEmpty()) status+="\n"+scan.error;
         summary.setText(status);
-        summary.setTextColor(scan.error.isEmpty()?SUB:0xffa34918);
+        summary.setTextColor(scan.error.isEmpty()?SUB:Page.ERROR);
         progress.setVisibility(initial?View.GONE:View.VISIBLE);
-        progress.setMax(Math.max(1,scan.chapters));
+        progress.setMax(Math.max(1,scan.units()));
         progress.setProgress(scan.scanned);
         empty.setText(!scan.error.isEmpty()?"可继续查找或更换关键词":initial?"输入关键词，查看所在章节和摘录":
-                busy?"正在查找…":!scan.done?"已暂停查找":scan.missing>0?"已缓存正文中未找到匹配内容":"未找到匹配内容");
+                busy?"正在查找…":!scan.done?"已暂停查找":
+                scan.pdf && scan.noText==scan.chapters?"未检测到文字层，无法查找图片中的文字":
+                scan.missing>0?"已缓存正文中未找到匹配内容":"未找到匹配内容");
 
         boolean reset=rows.size()>scan.hits.size() || !rows.isEmpty() && rows.get(0)!=scan.hits.get(0);
         if(reset) rows.clear();
@@ -246,9 +310,10 @@ final class ReaderFindPanel {
             LinearLayout row=(LinearLayout)recycled;
             if(row==null) {
                 row=page.column();
-                row.setPadding(page.dp(10),0,page.dp(10),0);
+                row.setPadding(page.dp(10),page.dp(12),page.dp(10),0);
+                row.setMinimumHeight(page.dp(48));
                 TextView title=page.line("",14,GREEN,true);
-                title.setPadding(0,page.dp(12),0,page.dp(5));
+                title.setPadding(0,0,0,page.dp(5));
                 row.addView(title,FULL,AUTO);
                 TextView text=page.label("",15,INK,false);
                 text.setLineSpacing(page.dp(3),1);
@@ -259,12 +324,20 @@ final class ReaderFindPanel {
             ReaderFind.Hit hit=getItem(index);
             boolean current=index==selected;
             row.setBackgroundColor(current?SOFT:PAPER);
-            String name=hit.chapter()>=0 && hit.chapter()<titles.size()?titles.get(hit.chapter()):"";
-            if(name==null || name.isEmpty()) name="第 "+(hit.chapter()+1)+" 章";
-            ((TextView)row.getChildAt(0)).setText((current?"当前 · ":"")+name);
+            row.setSelected(current);
+            // A physical spine title can refer to a different TOC entry. The
+            // chapter summary already names the logical scope for all rows.
+            TextView title=(TextView)row.getChildAt(0);
+            title.setVisibility(scan.section==null?View.VISIBLE:View.GONE);
+            if(scan.section==null) {
+                String name=hit.title();
+                if(name.isEmpty() && hit.chapter()>=0 && hit.chapter()<titles.size()) name=titles.get(hit.chapter());
+                if(name==null || name.isEmpty()) name="第 "+(hit.chapter()+1)+" 章";
+                title.setText((current?"当前 · ":"")+name);
+            }
             SpannableString excerpt=new SpannableString(hit.excerpt());
             if(hit.from()>=0 && hit.from()<hit.to() && hit.to()<=excerpt.length()) {
-                excerpt.setSpan(new BackgroundColorSpan(0xffffdfa0),hit.from(),hit.to(),Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                excerpt.setSpan(new BackgroundColorSpan(Page.night?0xff71532f:0xffffdfa0),hit.from(),hit.to(),Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                 excerpt.setSpan(new StyleSpan(Typeface.BOLD),hit.from(),hit.to(),Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             }
             ((TextView)row.getChildAt(1)).setText(excerpt);

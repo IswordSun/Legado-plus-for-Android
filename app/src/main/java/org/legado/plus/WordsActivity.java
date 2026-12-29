@@ -36,7 +36,7 @@ import org.legado.plus.Words.Card;
 import org.legado.plus.Words.Dict;
 
 public final class WordsActivity extends Page {
-    private static final int PICK=1, PAGE=24, RED=0xffa43d27;
+    private static final int PICK=1, PAGE=24;
     private static final String[] FILTER={"全部","待复习","已掌握"};
     private record Prompt(String title,String message,String ok,Runnable accept) {}
     private interface Work { Runnable load() throws IOException; }
@@ -361,7 +361,7 @@ public final class WordsActivity extends Page {
             results.addView(status,FULL,AUTO);
         } else {
             if(!s.notice.isEmpty()) {
-                TextView message=label(s.notice,14,s.error?RED:GREEN,true);
+                TextView message=label(s.notice,14,s.error?Page.ERROR:GREEN,true);
                 message.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
                 results.addView(message,FULL,AUTO);
                 gap(results,10);
@@ -503,7 +503,7 @@ public final class WordsActivity extends Page {
                 gap(links,6);
             }
             TextView remove=button("移除",false,()->s.manage(d,"remove"));
-            remove.setTextColor(RED);
+            remove.setTextColor(Page.ERROR);
             links.addView(remove);
             box.addView(links,FULL,AUTO);
         }
@@ -647,7 +647,7 @@ public final class WordsActivity extends Page {
         } else {
             gap(footer,8);
             TextView remove=button("删除",false,s::delete);
-            remove.setTextColor(RED);
+            remove.setTextColor(Page.ERROR);
             add(footer,remove,0,AUTO,1);
         }
     }

@@ -5,6 +5,8 @@ import android.content.Intent;
 
 /** The production launcher never receives a pairing code from another app. */
 final class Entry {
+    static java.net.URL sourceEndpoint(java.net.URL url) { return url; }
+
     static java.net.HttpURLConnection updateConnection(java.net.URL url) throws java.io.IOException {
         return (javax.net.ssl.HttpsURLConnection)url.openConnection();
     }

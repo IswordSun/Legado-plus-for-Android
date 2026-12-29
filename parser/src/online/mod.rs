@@ -7,6 +7,13 @@ mod html;
 mod jsonpath;
 mod kindle_java_regex;
 mod rule_analyzer;
+mod reviews;
+
+// Same declarative checks as Kindle. No requests or source scripts during listing.
+#[allow(dead_code)]
+mod review_rules {
+    include!(concat!(env!("KINDLE_ROOT"), "/engine/review_rules.rs"));
+}
 
 use scraper::{ElementRef, Html};
 use serde_json::{json, Map, Value};
@@ -473,6 +480,20 @@ pub(super) fn intro(raw: &str) -> String {
 }
 
 fn parse(stage: &str, raw: &str, url: &str, response: &str) -> Result<Value> {
+    if matches!(stage, "reviewPlan" | "reviewPage") {
+        return reviews::run(stage, raw, url, response).map_err(|_| "评论与当前章节或书源规则不匹配");
+    }
+    if stage == "reviewFlags" {
+        let rows: Vec<(String, Value)> = serde_json::from_str(raw).map_err(|_| INVALID)?;
+        let flags: Vec<_> = rows.into_iter().map(|(base, rule)| {
+            let caps = reviews::capabilities(&base, rule).0;
+            let mut names = Vec::new();
+            if caps & review_rules::PARAGRAPH != 0 { names.push("paragraphReview"); }
+            if caps & review_rules::CHAPTER != 0 { names.push("chapterReview"); }
+            names
+        }).collect();
+        return Ok(json!({"flags": flags}));
+    }
     if stage == "bookLink" {
         return Ok(book_link::rank(raw, url, response).unwrap_or_else(|| json!({"url":""})));
     }

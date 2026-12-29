@@ -20,15 +20,17 @@ final class ProgressChoice {
     static final class Option {
         final String revision,title,sample;
         final boolean here,enabled;
+        final int section;
         String hint;
 
-        Option(String revision,String title,String sample,String hint,boolean here,boolean enabled) {
+        Option(String revision,String title,String sample,String hint,boolean here,boolean enabled,int section) {
             this.revision=revision;
             this.title=title;
             this.sample=sample;
             this.hint=hint;
             this.here=here;
             this.enabled=enabled;
+            this.section=section;
         }
     }
 
@@ -74,25 +76,35 @@ final class ProgressChoice {
         Book b=store.local(url);
         if(local!=null && b==null) throw new Dav.Problem("本机书籍信息不完整，请重新同步");
         List<String> titles=b==null?Collections.emptyList():store.chapters(b);
+        ProgressPreview preview=b==null?null:new ProgressPreview(store,b);
         String here="";
-        if(b!=null && (b.percent>0 || b.lastOpened>0)) {
-            JSONObject anchor=store.anchor(b,b.chapter,offset,b.percent==100);
+        if(b!=null && b.kindle && b.chapter>=0 && b.chapter<b.count && offset>=0 && (b.percent>0 || b.lastOpened>0)) {
+            JSONObject anchor=Books.anchorLoaded(b,b.chapter,offset,b.percent==100,preview.load(b.chapter).position());
             if(anchor!=null) here=Wire.revision(anchor);
         }
         int ordinal=0;
         for(Iterator<String> it=positions.keys();it.hasNext();) {
             String key=it.next();
             JSONObject a=positions.getJSONObject(key);
-            int index=Books.chapterIndex(b,url,a.getString("chapter"));
+            int index=b==null?Books.chapterIndex(null,url,a.getString("chapter")):Books.checkedChapter(b,a);
             String fallback=index<0?"位置 "+(++ordinal):"第 "+(index+1)+" 章";
             String title=index>=0 && index<titles.size()?ReaderNotes.label(titles.get(index),fallback):fallback;
             boolean enabled=b==null?url.startsWith("cloud://") || index>=0:index>=0 && index<titles.size();
             String hint=enabled?"":"当前目录中找不到这一章";
+            String sample=a.getString("context").trim().replaceAll("\\s+"," ");
+            int section=-1;
             if(enabled && b!=null) {
                 try {
-                    if(store.locate(b,a)==null) {
-                        if(b.online!=null && store.position(b,index,false)==null) hint="打开时加载本章";
+                    ProgressPreview.Page page=preview.load(index);
+                    int[] at=Books.locateLoaded(b,index,a,page.position());
+                    if(at==null) {
+                        if(b.online!=null && page.position()==null) hint="打开时加载本章";
                         else { enabled=false; hint="本机正文无法定位此处"; }
+                    } else if(page.position()!=null) {
+                        var part=page.at(at[1],title);
+                        title=part.title();
+                        section=part.fromByte();
+                        sample=part.text();
                     }
                 } catch(IOException unavailable) {
                     enabled=false;
@@ -100,14 +112,14 @@ final class ProgressChoice {
                 }
             }
             if(enabled && a.has("finishedChapter")) hint="已读完";
-            String sample=a.getString("context").trim().replaceAll("\\s+"," ");
             if(sample.isEmpty()) sample=a.getInt("offset")==0?"章首":"暂无原文片段";
-            options.add(new Option(key,title,sample,hint,key.equals(here),enabled));
+            options.add(new Option(key,title,sample,hint,key.equals(here),enabled,section));
         }
         if(options.size()==2) {
             JSONObject a=positions.getJSONObject(options.get(0).revision);
             JSONObject b2=positions.getJSONObject(options.get(1).revision);
-            if(a.getString("chapter").equals(b2.getString("chapter")) &&
+            if(options.get(0).section>=0 && options.get(0).section==options.get(1).section &&
+                    a.getString("chapter").equals(b2.getString("chapter")) &&
                     a.getString("document").equals(b2.getString("document")) && a.getInt("offset")!=b2.getInt("offset")) {
                 int later=a.getInt("offset")>b2.getInt("offset")?0:1;
                 for(int i=0;i<2;i++) {

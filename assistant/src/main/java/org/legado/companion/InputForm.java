@@ -8,6 +8,19 @@ import java.util.Arrays;
 
 /** Fixed keyboard protocol. The reader can supply a label, never controls or actions. */
 final class InputForm {
+    // Match kl_source_caption: leading decorations are omitted on e-ink displays.
+    static String caption(String name) {
+        int i=0;
+        while(i<name.length()) {
+            int cp=name.codePointAt(i);
+            if(!((cp>=0x1f000 && cp<=0x1faff) || (cp>=0x2600 && cp<=0x27bf) ||
+                    (cp>=0x2b00 && cp<=0x2bff) || cp==0xfe0f || cp==0xfe0e ||
+                    cp==0x200d || cp==' ' || cp==0x3000)) break;
+            i+=Character.charCount(cp);
+        }
+        return name.substring(i).trim();
+    }
+
     static void checkSource(String name, String revision) {
         if (name.trim().isEmpty() || name.length() > 255 || !revision.matches("[0-9a-f]{8}") ||
                 name.codePoints().anyMatch(c -> Character.isISOControl(c) ||

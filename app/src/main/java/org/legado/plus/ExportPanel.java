@@ -208,7 +208,7 @@ public final class ExportPanel extends Fragment {
             return;
         }
         detachViews();
-        dialog=new Dialog(p,android.R.style.Theme_Material_Light_Dialog_NoActionBar);
+        dialog=new Dialog(p,Page.dialogTheme);
         dialog.getWindow().setBackgroundDrawable(p.fill(PAPER,22));
         dialog.setCanceledOnTouchOutside(false);
         dialog.setOnCancelListener(d->close());
@@ -309,7 +309,7 @@ public final class ExportPanel extends Fragment {
 
     private void detail(Page p,LinearLayout group,String text,boolean warning) {
         p.gap(group,9);
-        group.addView(p.label(text,14,warning?0xffa4421f:SUB,false));
+        group.addView(p.label(text,14,warning?Page.ERROR:SUB,false));
     }
     private void report(Step phase,int value,String label) {
         main.post(()->{

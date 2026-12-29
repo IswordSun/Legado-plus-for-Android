@@ -193,7 +193,7 @@ public final class BatchSwitchPanel extends Fragment {
         if(p==null || p.isFinishing() || p.isDestroyed()) return;
         if(!current()) { close(); return; }
         detachViews();
-        dialog=new Dialog(p,android.R.style.Theme_Material_Light_Dialog_NoActionBar);
+        dialog=new Dialog(p,Page.dialogTheme);
         dialog.getWindow().setBackgroundDrawable(p.fill(PAPER,22));
         dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE |
                 WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN);
@@ -454,7 +454,7 @@ public final class BatchSwitchPanel extends Fragment {
                 String from=b.online!=null?b.online.sourceName:b.id.startsWith("cloud://")?"云端在线书":"本地书籍";
                 detail=b.author.isEmpty()?from:b.author+"  ·  "+from;
             }
-            int color=row.done() || row.status().equals("running")?GREEN:row.retryable()?0xffa34918:SUB;
+            int color=row.done() || row.status().equals("running")?GREEN:row.retryable()?Page.ERROR:SUB;
             item.bind(b.title,detail,state,color);
             return item;
         }

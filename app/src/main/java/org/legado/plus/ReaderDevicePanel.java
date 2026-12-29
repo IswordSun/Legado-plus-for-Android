@@ -3,7 +3,9 @@ package org.legado.plus;
 
 import android.app.Dialog;
 import android.content.SharedPreferences;
+import android.content.res.ColorStateList;
 import android.view.Gravity;
+import android.view.View;
 import android.view.Window;
 import android.view.WindowManager;
 import android.widget.LinearLayout;
@@ -18,10 +20,13 @@ final class ReaderDevicePanel {
     private final Page host;
     private final SharedPreferences settings;
     private Dialog dialog;
-    ReaderDevicePanel(Page host) {
+    private final View reader;
+    ReaderDevicePanel(Page host,View reader) {
         this.host=host;
         settings=host.getSharedPreferences("reader-device",0);
-        brightness(settings.getInt("light",0));
+        this.reader=reader;
+        if(settings.getBoolean(ReaderDisplay.ENABLED,false))
+            ReaderDisplay.apply(reader,ReaderDisplay.level(settings));
         keepAwake(settings.getBoolean("awake",false));
     }
     boolean pages() { return settings.getBoolean("pages",true); }
@@ -32,33 +37,71 @@ final class ReaderDevicePanel {
     boolean leftNext() { return settings.getBoolean("left",false); }
     boolean simplified() { return settings.getBoolean("simplified",false); }
     void simplified(boolean value) {settings.edit().putBoolean("simplified",value).apply();}
-    private void brightness(int value) {
-        Window w=host.getWindow();
-        WindowManager.LayoutParams p=w.getAttributes();
-        p.screenBrightness=value==0?-1f:Math.max(.03f,value/100f);
-        w.setAttributes(p);
-        if(dialog!=null) {
-            WindowManager.LayoutParams sheet=dialog.getWindow().getAttributes();
-            sheet.screenBrightness=p.screenBrightness;
-            dialog.getWindow().setAttributes(sheet);
-        }
+    private void preview(int level) {
+        ReaderDisplay.apply(reader,level);
+        if(dialog!=null) ReaderDisplay.apply(dialog.getWindow().getDecorView(),level);
+    }
+    private void temperature(LinearLayout panel) {
+        Switch enabled=switchRow(panel,"护眼模式",settings.getBoolean(ReaderDisplay.ENABLED,false));
+        LinearLayout controls=host.column(),row=host.row();
+        TextView value=host.label("",14,GREEN,true);
+        host.add(row,host.label("色温",15,INK,false),0,AUTO,1);
+        row.addView(value);
+        controls.addView(row);
+        LinearLayout scale=host.row();
+        scale.addView(host.label("原色",13,SUB,false));
+        SeekBar bar=new SeekBar(host);
+        bar.setContentDescription("色温滑杆");
+        bar.setMax(100);
+        bar.setProgress(ReaderDisplay.level(settings));
+        bar.setThumbTintList(ColorStateList.valueOf(GREEN));
+        bar.setProgressTintList(ColorStateList.valueOf(GREEN));
+        bar.setProgressBackgroundTintList(ColorStateList.valueOf(LINE));
+        value.setText(bar.getProgress()+"%");
+        host.add(scale,bar,0,host.dp(48),1);
+        scale.addView(host.label("偏暖",13,SUB,false));
+        controls.addView(scale);
+        controls.setVisibility(enabled.isChecked()?View.VISIBLE:View.GONE);
+        panel.addView(controls);
+        enabled.setOnCheckedChangeListener((button,on)->{
+            settings.edit().putBoolean(ReaderDisplay.ENABLED,on).apply();
+            controls.setVisibility(on?View.VISIBLE:View.GONE);
+            preview(on?bar.getProgress():0);
+        });
+        bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+            private boolean dragging;
+            private void save() {
+                settings.edit().putInt(ReaderDisplay.LEVEL,bar.getProgress()).apply();
+            }
+            @Override public void onProgressChanged(SeekBar b,int level,boolean user) {
+                value.setText(level+"%");
+                if(enabled.isChecked()) preview(level);
+                if(user && !dragging) save();
+            }
+            @Override public void onStartTrackingTouch(SeekBar b) {dragging=true;}
+            @Override public void onStopTrackingTouch(SeekBar b) {dragging=false;save();}
+        });
     }
     private void keepAwake(boolean yes) {
         if(yes) host.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         else host.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     }
-    private Switch toggle(LinearLayout parent,String name,String key,boolean initial) {
+    private Switch switchRow(LinearLayout parent,String name,boolean initial) {
         host.rule(parent);
         Switch v=new Switch(host);
         v.setText(name);
         v.setTextColor(INK);
         v.setTextSize(16);
         v.setChecked(initial);
+        parent.addView(v,FULL,host.dp(52));
+        return v;
+    }
+    private Switch toggle(LinearLayout parent,String name,String key,boolean initial) {
+        Switch v=switchRow(parent,name,initial);
         v.setOnCheckedChangeListener((button,value)->{
             settings.edit().putBoolean(key,value).apply();
             if(key.equals("awake")) keepAwake(value);
         });
-        parent.addView(v,FULL,host.dp(52));
         return v;
     }
     void close() {if(dialog!=null) dialog.dismiss();}
@@ -74,28 +117,12 @@ final class ReaderDevicePanel {
         host.add(head,host.line("设备",20,INK,true),0,AUTO,1);
         head.addView(host.button("完成",false,this::close));
         panel.addView(head);
-        TextView title=host.line("",15,GREEN,true);
-        int value=settings.getInt("light",0);
-        title.setText(lightText(value));
-        panel.addView(title,FULL,host.dp(36));
-        SeekBar light=new SeekBar(host);
-        light.setMax(100);
-        light.setProgress(value);
-        light.setContentDescription("阅读亮度");
-        light.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            public void onProgressChanged(SeekBar bar,int n,boolean user) {
-                if(!user) return;
-                brightness(n);
-                title.setText(lightText(n));
-                settings.edit().putInt("light",n).apply();
-            }
-            public void onStartTrackingTouch(SeekBar bar) {}
-            public void onStopTrackingTouch(SeekBar bar) {}
-        });
-        panel.addView(light,FULL,host.dp(44));
+        temperature(panel);
+        panel.addView(host.label("仅调节阅读界面的色温，亮度跟随系统。",13,SUB,false));
+        host.gap(panel,12);
         if(!picture) {
             Switch paging=toggle(panel,"左右翻页","pages",before);
-            TextView hint=host.label("关闭后改为上下滚动。轻点屏幕中央可呼出菜单。",13,SUB,false);
+            TextView hint=host.label("关闭后上下滚动。到底再上滑继续，到顶再下滑返回。轻点中央呼出菜单。",13,SUB,false);
             panel.addView(hint);
             host.gap(panel,12);
             Switch animation=toggle(panel,"翻页动画","animate",animate());
@@ -119,8 +146,10 @@ final class ReaderDevicePanel {
         });
         Window w=dialog.getWindow();
         w.setGravity(Gravity.BOTTOM);
+        // Keep the page visible as a live reference when adjusting warmth.
+        w.setDimAmount(.12f);
         w.setBackgroundDrawable(host.fill(PAPER,22));
-        dialog.show();
+        ReaderDisplay.show(dialog);
         w.setLayout(Math.min(host.dp(540),host.getResources().getDisplayMetrics().widthPixels),AUTO);
     }
     private Switch volumeSwitch(LinearLayout panel) {
@@ -129,5 +158,4 @@ final class ReaderDevicePanel {
         host.gap(panel,12);
         return volume;
     }
-    private String lightText(int value) { return "亮度    "+(value==0?"跟随系统":value+"%"); }
 }

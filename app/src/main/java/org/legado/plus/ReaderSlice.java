@@ -14,6 +14,7 @@ final class ReaderSlice {
     final int previous,next;
     private final int start,sourceLength;
     private final BitSet blanks;
+    private final BitSet excluded;
     // Only inserted runs need a map, not every UTF-16 code unit of a long chapter.
     record Illustration(int index,int position) {}
     record Insertion(int at,int before,int after) {}
@@ -40,17 +41,10 @@ final class ReaderSlice {
     ReaderSlice(TxtPosition p,JSONObject data,int at,int begin,int end,boolean skipBlank) {
         String body=p.body;
         sourceLength=body.length();
-        BitSet cuts=new BitSet();
-        JSONArray notes=data.optJSONArray("hidden"),art=data.optJSONArray("illustrations");
-        for(int i=0;notes!=null && i<notes.length();i++) {
-            JSONObject r=notes.optJSONObject(i);
-            if(r==null) continue;
-            int a=p.offset(r.optInt("start",-1)),b=p.offset(r.optInt("end",-1));
-            if(a<0 || b<=a) continue;
-            if(b<body.length() && body.charAt(b)=='\n' && (a==0 || body.charAt(a-1)=='\n')) b++;
-            cuts.set(a,b);
-        }
+        BitSet cuts=hiddenText(p,data);
+        JSONArray art=data.optJSONArray("illustrations");
         blanks=skipBlank && !data.optBoolean("fixed")?blankLines(p,art,cuts):null;
+        excluded=excludeReplacements(p,data,(BitSet)cuts.clone());
         if(blanks!=null) cuts.or(blanks);
         hidden=cuts.toLongArray();
         prefix=new int[hidden.length+1];
@@ -226,4 +220,89 @@ final class ReaderSlice {
     }
 
     boolean contains(int raw) { return raw>=raw(0) && raw<=rawEnd(text.length()) && raw(offset(raw))==raw; }
+
+    private static BitSet hiddenText(TxtPosition p,JSONObject data) {
+        String body=p.body;
+        BitSet cuts=new BitSet();
+        JSONArray notes=data.optJSONArray("hidden");
+        for(int i=0;notes!=null && i<notes.length();i++) {
+            JSONObject r=notes.optJSONObject(i);
+            if(r==null) continue;
+            int a=p.offset(r.optInt("start",-1)),b=p.offset(r.optInt("end",-1));
+            if(a<0 || b<=a) continue;
+            if(b<body.length() && body.charAt(b)=='\n' && (a==0 || body.charAt(a-1)=='\n')) b++;
+            cuts.set(a,b);
+        }
+        return cuts;
+    }
+
+    // Folded blank lines and inserted illustrations still have continuous
+    // source text. Note badges and picture placeholders replace source bytes.
+    private static BitSet excludeReplacements(TxtPosition p,JSONObject data,BitSet bits) {
+        exclude(p,bits,data.optJSONArray("notes"),true);
+        exclude(p,bits,data.optJSONArray("images"),false);
+        return bits;
+    }
+
+    private static void exclude(TxtPosition p,BitSet bits,JSONArray rows,boolean notes) {
+        for(int i=0;rows!=null && i<rows.length();i++) {
+            JSONObject row=rows.optJSONObject(i);
+            if(row==null || notes && row.optString("text","").isEmpty()) continue;
+            int start=p.offset(row.optInt("start",-1)),end=p.offset(row.optInt("end",-1));
+            if(start>=0 && end>start) bits.set(start,end);
+        }
+    }
+
+    // Offline previews need the same source gaps, without laying out a page.
+    static BitSet exclusions(TxtPosition p,JSONObject data) {
+        return excludeReplacements(p,data,hiddenText(p,data));
+    }
+
+    int excerptEnd(ChapterStops.Ranges section,int from,int to) {
+        int next=section.next(section.slot(from));
+        int gap=excluded.nextSetBit(from);
+        if(next>=0) to=Math.min(to,next);
+        return gap<0?to:Math.min(to,gap);
+    }
+
+    record Excerpt(int start,int end) {}
+    // One WebDAV annotation describes one contiguous original UTF-8 range.
+    ArrayList<Excerpt> excerpts(TxtPosition page,ChapterStops.Ranges section,int from,int to) {
+        ArrayList<Excerpt> result=new ArrayList<>();
+        for(int a=excluded.nextClearBit(from);a<to;) {
+            int stop=excerptEnd(section,a,to);
+            int b=stop;
+            if(a!=from || b!=to) {
+                while(a<b && Character.isWhitespace(page.body.charAt(a))) a++;
+                while(b>a && Character.isWhitespace(page.body.charAt(b-1))) b--;
+            }
+            if(b>a) result.add(new Excerpt(a,b));
+            a=excluded.nextClearBit(stop);
+        }
+        return result;
+    }
+
+    record Passage(int base,String text,int seam,boolean forward) {}
+    Passage passage(TxtPosition p,ChapterStops.Section section,int from,int to,boolean forward) {
+        if(from<0 || to<=from || to>text.length() || (forward?next:previous)<0) return null;
+        int fixed=forward?raw(from):rawEnd(to);
+        int seam=forward?next:raw(0);
+        int slot=section.slot(forward?fixed:fixed-1);
+        int end=section.next(slot);
+        int limit=forward?(end<0?p.body.length():end):section.points[slot];
+        int step=forward?1:-1;
+        if((limit-seam)*step<=0 || (seam-fixed)*step<=0 || p.bytes(fixed)<0) return null;
+        // Scan at most the mark budget, even if a hidden range spans megabytes.
+        int i=fixed;
+        while(i!=limit) {
+            int cp=forward?p.body.codePointAt(i):p.body.codePointBefore(i);
+            int j=i+step*Character.charCount(cp);
+            if((j-limit)*step>0 || excluded.get(Math.min(i,j)) || cp=='\ufffc' ||
+                    Math.abs(p.bytes(j)-p.bytes(fixed))>Marks.QUOTE_BYTES) break;
+            i=j;
+        }
+        if((i-seam)*step<=0) return null;
+        int base=Math.min(i,fixed);
+        return new Passage(base,p.body.substring(base,Math.max(i,fixed)),seam-base,forward);
+    }
 }

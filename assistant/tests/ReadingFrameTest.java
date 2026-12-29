@@ -45,6 +45,9 @@ public final class ReadingFrameTest {
     }
 
     public static void main(String[] args) throws Exception {
+        if (!"书山聚合".equals(InputForm.caption(" 📚️　书山聚合 ")) ||
+                !"A+书源".equals(InputForm.caption("A+书源")) ||
+                !InputForm.caption("📚").isEmpty()) throw new AssertionError("source caption");
         String secret = Base64.getUrlEncoder().withoutPadding().encodeToString(new byte[32]);
         Pairing read = Pairing.parse("http://127.0.0.1:5432/#read1." + secret, true);
         Pairing input = Pairing.parse("http://127.0.0.1:5432/#input1." + secret, true);

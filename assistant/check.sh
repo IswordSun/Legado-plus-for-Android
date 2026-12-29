@@ -75,8 +75,19 @@ fi
 sources=()
 resources=()
 release=8
+libraries=("$zxing")
+classpath="$android:$zxing"
 if [[ -n "$plus" ]]; then
     release=17
+    aar="$build/deps/webkit-1.12.1.aar"
+    if [[ ! -f "$aar" ]]; then
+        curl -fLsS https://dl.google.com/dl/android/maven2/androidx/webkit/webkit/1.12.1/webkit-1.12.1.aar -o "$aar.tmp"
+        mv "$aar.tmp" "$aar"
+    fi
+    echo "18a0a51ad129e0c8563f031d46c8a7e61169f56ae84e562a0d75686941262111  $aar" | shasum -a 256 -c -
+    unzip -p "$aar" classes.jar > "$work/webkit.jar"
+    libraries+=("$work/webkit.jar")
+    classpath="$classpath:$work/webkit.jar"
     bash "$plus/parser/build.sh" "${PLUS_ABI:-arm64-v8a}"
     app="$plus/app/src/main"
     python3 "$plus/check-manifest.py" "$work/AndroidManifest.xml" "$mode"
@@ -87,7 +98,7 @@ fi
 aapt2 compile --dir "$work/res" -o "$work/res.zip"
 aapt2 link -I "$android" --manifest "$work/AndroidManifest.xml" --java "$work/java" \
     -o "$work/base.zip" "$work/res.zip" ${resources[@]+"${resources[@]}"}
-javac -encoding UTF-8 --release "$release" -cp "$android:$zxing" -d "$work/classes" \
+javac -encoding UTF-8 --release "$release" -cp "$classpath" -d "$work/classes" \
     "$root/src/main/java/org/legado/companion/"*.java "$root/$mode/org/legado/companion/"*.java \
     "$work/java/org/legado/"*/R.java ${sources[@]+"${sources[@]}"}
 javac -encoding UTF-8 --release 8 -cp "$work/classes:$android:$zxing" -d "$work/tests" "$root/tests/"*.java
@@ -98,6 +109,8 @@ java -cp "$work/classes:$work/tests:$zxing" org.legado.companion.ShelfReferenceT
 if [[ -n "$plus" ]]; then
     javac -encoding UTF-8 --release 17 -cp "$work/classes" -d "$work/tests" "$plus/app/tests/ReadingClockTest.java" "$plus/app/tests/GroupDataTest.java" "$plus/app/tests/ChapterMatchTest.java" "$plus/app/tests/DavEndpointTest.java"
     java -cp "$work/classes:$work/tests" org.legado.plus.DavEndpointTest
+    javac -encoding UTF-8 --release 17 -cp "$work/classes:$android" -d "$work/tests" "$plus/app/tests/CatalogLinkTest.java"
+    java -cp "$work/classes:$work/tests:$android" org.legado.plus.CatalogLinkTest
     javac -encoding UTF-8 --release 17 -cp "$work/classes" -d "$work/tests" "$plus/app/tests/BoxAddressTest.java" "$plus/app/tests/BoxNotesTest.java" "$plus/app/tests/BoxShelfTest.java"
     java -cp "$work/classes:$work/tests" org.legado.plus.BoxAddressTest
     java -cp "$work/classes:$work/tests" org.legado.plus.BoxNotesTest
@@ -107,7 +120,7 @@ if [[ -n "$plus" ]]; then
     java -cp "$work/classes:$work/tests" org.legado.plus.ChapterMatchTest
 fi
 jar cf "$work/app.jar" -C "$work/classes" .
-d8 --min-api 26 --lib "$android" --output "$work/dex" "$work/app.jar" "$zxing"
+d8 --min-api 26 --lib "$android" --output "$work/dex" "$work/app.jar" "${libraries[@]}"
 if [[ "$mode" = lab || -n "$phone" ]]; then
     (cd "$work/dex" && zip -q "$work/base.zip" classes.dex)
     if [[ -n "$plus" ]]; then

@@ -13,7 +13,7 @@ final class ReaderRecovery extends LinearLayout {
     private final Page host;
     private final Runnable tick=this::update;
     private TextView button;
-    private String address;
+    private String address,action;
     private boolean paused;
 
     ReaderRecovery(Page host) {
@@ -40,15 +40,20 @@ final class ReaderRecovery extends LinearLayout {
     private void update() {
         int wait=OnlineRequest.retrySeconds(host,address);
         button.setEnabled(wait==0);
-        button.setText(address==null?"从章首读":wait==0?"重试":wait+" 秒后重试");
+        button.setText(address==null?"从章首读":wait==0?action:wait+" 秒后重试");
         button.setAlpha(wait==0?1:.65f);
         if(wait>0 && !paused) postDelayed(tick,1000);
     }
 
-    void show(boolean opening,String url,String title,String reason,Runnable retry,Runnable saved) {
+    void show(boolean opening,String url,String title,String reason,Runnable retry,Runnable saved,
+              SourceSessions.LoginRequired login,Page.LoginAction actionAfterRecreation) {
         clear();
         address=url;
-        button=host.button("重试",true,retry);
+        action=login==null?"重试":"登录后继续";
+        button=host.button(action,true,login==null?retry:()->{
+            TextView original=button;
+            host.loginThen(login,ok->{ if(ok && button==original) retry.run(); },actionAfterRecreation);
+        });
         if(OnlineRequest.retrySeconds(host,address)>0) reason="书源限制了请求频率";
         if(opening) {
             ScrollView frame=new ScrollView(host);

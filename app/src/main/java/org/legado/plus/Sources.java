@@ -16,10 +16,19 @@ import static java.nio.charset.StandardCharsets.UTF_8;
  * Only file operations are serialized. No account lock is held across network calls. */
 final class Sources {
     static final class Item {
-        final String url,name,group;
+        final String url,name,group,version;
         final boolean enabled;
-        Item(String url,String name,String group,boolean enabled) {
+        // null: no sign-in, empty: form, otherwise the expected web authorization host.
+        final String loginHost;
+        Item(String url,String name,String group,boolean enabled,String loginHost,String version) {
             this.url=url; this.name=name; this.group=group; this.enabled=enabled;
+            this.loginHost=loginHost;
+            this.version=version;
+        }
+        boolean matches(String lower) {
+            return lower.isEmpty() || name.toLowerCase(Locale.ROOT).contains(lower)
+                    || url.toLowerCase(Locale.ROOT).contains(lower)
+                    || group.toLowerCase(Locale.ROOT).contains(lower);
         }
     }
     static final class Preview {
@@ -97,6 +106,16 @@ final class Sources {
         return existing;
     }
     String read(String url) throws Dav.Problem { return get(url).json(); }
+    SourceRule.Selector selector(String url,SourceRule.Field field) throws Exception {
+        return get(url).new Selector(field);
+    }
+    void editSelector(Context c,String url,SourceRule.Field field,String value) throws Exception {
+        SourceRule updated=selector(url,field).update(value);
+        if(updated==get(url)) return;
+        Sources next=new Sources(this,storage);
+        next.rules.put(url,updated);
+        commit(c,next);
+    }
     Preview preview(String json) throws Exception {
         if(json==null || json.length()>ShelfDocument.LIMIT) throw tooLarge();
         if(!UTF_8.newEncoder().canEncode(json)) throw invalid();
@@ -343,5 +362,6 @@ final class Sources {
             if(!MessageDigest.isEqual(checksum,tail)) throw new IOException("source replacement failed");
         }
         cached=this;
+        SourceSessions.prune(c,account,rules.values());
     }
 }

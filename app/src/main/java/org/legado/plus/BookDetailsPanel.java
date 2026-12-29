@@ -166,7 +166,7 @@ public final class BookDetailsPanel extends Fragment {
             }
             Book fresh=found;
             boolean restored=action==Action.RESTORE && selectedTrail!=null && selectedTrail.restore(app,fresh);
-            ResumeTrail trail=action==Action.SHOW?ResumeTrail.preview(app,owner,fresh):null;
+            ResumeTrail.Details details=action==Action.SHOW?ResumeTrail.details(app,owner,fresh):null;
             if(action==Action.INTRO && fresh!=null && fresh.online!=null && fresh.intro.isEmpty() &&
                     current() && !request.isInterrupted()) {
                 try {
@@ -194,7 +194,7 @@ public final class BookDetailsPanel extends Fragment {
                 }
                 if(action==Action.SHOW) {
                     book=fresh;
-                    render(page,source,trail);
+                    render(page,source,details);
                     return;
                 }
                 if(fresh.cloud!=selected.cloud || (fresh.online!=null)!=(selected.online!=null) ||
@@ -233,9 +233,9 @@ public final class BookDetailsPanel extends Fragment {
         return "";
     }
 
-    private void render(HomeActivity p,String source,ResumeTrail trail) {
+    private void render(HomeActivity p,String source,ResumeTrail.Details details) {
         releaseViews();
-        Dialog d=dialog=new Dialog(p,android.R.style.Theme_Material_Light_Dialog_NoActionBar);
+        Dialog d=dialog=new Dialog(p,Page.dialogTheme);
         d.getWindow().setBackgroundDrawable(p.fill(PAPER,22));
         d.setOnCancelListener(x->{ if(dialog==x) close(); });
         d.setCanceledOnTouchOutside(true);
@@ -252,8 +252,8 @@ public final class BookDetailsPanel extends Fragment {
         p.gap(body,6);
         header(p,body,source);
         p.gap(body,14);
-        status(p,body);
-        if(trail!=null) resumeCard(p,body,trail);
+        status(p,body,details.chapters());
+        if(details.trail()!=null) resumeCard(p,body,details.trail());
         if(!book.intro.isEmpty() || book.online!=null) {
             p.gap(body,16);
             LinearLayout description=p.row();
@@ -332,7 +332,7 @@ public final class BookDetailsPanel extends Fragment {
         body.addView(row,FULL,AUTO);
     }
 
-    private void status(HomeActivity p,LinearLayout body) {
+    private void status(HomeActivity p,LinearLayout body,String chapters) {
         LinearLayout card=p.column();
         card.setBackground(p.fill(WHITE,16));
         card.setPadding(p.dp(14),p.dp(6),p.dp(14),p.dp(12));
@@ -351,8 +351,6 @@ public final class BookDetailsPanel extends Fragment {
             card.addView(p.label("打开后查看目录和进度",13,SUB,false),FULL,AUTO);
         } else {
             int unread=SerialUpdates.count(book);
-            String chapters="共 "+book.count+" 章";
-            if(book.lastOpened>0 || book.percent>0 || book.chapter>0) chapters="第 "+(book.chapter+1)+" 章  ·  "+chapters;
             if(unread>0) chapters+="  ·  "+unread+" 章更新";
             card.addView(p.label(chapters,15,INK,false),FULL,AUTO);
             p.gap(card,9);
@@ -376,7 +374,7 @@ public final class BookDetailsPanel extends Fragment {
                 include.setSwitchPadding(p.dp(10));
                 int[][] states={{android.R.attr.state_checked},{}};
                 include.setThumbTintList(new ColorStateList(states,new int[]{GREEN,SUB}));
-                include.setTrackTintList(new ColorStateList(states,new int[]{0xff9ecbb4,LINE}));
+                include.setTrackTintList(new ColorStateList(states,new int[]{AppAppearance.mix(Page.SOFT,Page.GREEN,.4f),LINE}));
                 include.setChecked(SerialUpdates.included(p,book));
                 include.setOnClickListener(v->{
                     include.setChecked(SerialUpdates.included(p,book));

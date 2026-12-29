@@ -30,6 +30,9 @@ final class Publication {
 
     private final File worker;
     private static final int MIB = 1024 * 1024;
+    static final String TYPES = "epub|txt|mobi|azw3|pdf|cbz|fb2|fbz|html|docx|rtf";
+    static final String SUFFIXES = "(?i)\\.(" + TYPES + "|htm|fb2\\.zip)";
+    static final String LABEL = "TXT、EPUB、MOBI、AZW3、PDF、CBZ、FB2、FBZ、HTML、DOCX、RTF";
     private static final Object CACHE = new Object();
 
     Publication(Context c) {
@@ -37,8 +40,11 @@ final class Publication {
     }
 
     static String format(String name) throws IOException {
-        String type = name.substring(name.lastIndexOf('.') + 1).toLowerCase(Locale.ROOT);
-        if (!type.matches("txt|epub|mobi|azw3")) throw new Problem("支持 TXT、EPUB、MOBI 和 AZW3");
+        String lower = name.toLowerCase(Locale.ROOT);
+        if (lower.endsWith(".fb2.zip")) return "fbz";
+        String type = lower.substring(lower.lastIndexOf('.') + 1);
+        if (type.equals("htm")) return "html";
+        if (!type.matches(TYPES)) throw new Problem("支持 " + LABEL);
         return type;
     }
 
@@ -60,13 +66,18 @@ final class Publication {
         try (OutputStream out = new FileOutputStream(original(dir, type))) {
             byte[] buffer = new byte[65536];
             // engine/local_books.rs Format::limit. Apply while streaming, before conversion.
-            long limit = type.equals("epub") ? 0xffffffffL : 512L * MIB;
+            long limit = switch(type) {
+                case "epub","pdf","cbz" -> 0xffffffffL;
+                case "mobi","azw3" -> 512L * MIB;
+                case "fb2","fbz","html","docx","rtf" -> 16L * MIB;
+                default -> throw new Problem("不支持的原书格式");
+            };
             long total = 0;
             for (int n; (n = raw.read(buffer)) != -1;) {
                 if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException("导入已取消");
                 total += n;
-                if (total > limit) throw new Problem(type.equals("epub")
-                        ? "EPUB 文件需小于 4 GiB" : "MOBI 和 AZW3 文件不能超过 512 MiB");
+                if (total > limit) throw new Problem(type.toUpperCase(Locale.ROOT) + (limit == 0xffffffffL
+                        ? " 文件需小于 4 GiB" : " 文件不能超过 " + limit/MIB + " MiB"));
                 hash.update(buffer, 0, n);
                 out.write(buffer, 0, n);
             }
@@ -92,10 +103,11 @@ final class Publication {
     private void run(File dir, String op, String... args) throws IOException {
         Process process = command(dir,op,args).redirectOutput(new File("/dev/null")).start();
         try {
-            if (!process.waitFor(op.equals("page") ? 45 : 300, TimeUnit.SECONDS))
+            if (!process.waitFor((op.equals("page") || op.equals("sheet")) ? 45 : 300, TimeUnit.SECONDS))
                 throw new Problem("解析超时，请检查书籍文件");
             if (process.exitValue() != 0)
-                throw new Problem(op.equals("page") ? "无法解析此章节" : "无法导入，请检查文件是否完整或受保护");
+                throw new Problem(op.equals("sheet") ? "无法显示该页" :
+                        op.equals("page") ? "无法解析此章节" : "无法导入，请检查文件是否完整或受保护");
         } catch (InterruptedException cancelled) {
             Thread.currentThread().interrupt();
             throw new InterruptedIOException("已取消解析");
@@ -107,9 +119,27 @@ final class Publication {
     // One independent, read-only archive per search. The UI's CACHE lock is
     // never acquired, even when the foreground reader opens the same spine.
     Books.SearchSession openSearch(File dir, Books.Book book) throws IOException {
+        return search(dir,book,0,0,false);
+    }
+
+    JSONObject pdfHit(File dir, Books.Book book, ReaderFind.Hit hit, boolean crop) throws IOException {
+        if(!book.pdf()) throw new Problem("无效的 PDF 页");
+        try(Search search=search(dir,book,hit.start(),hit.end(),crop)) {
+            return search.page(hit.chapter());
+        }
+    }
+
+    private Search search(File dir, Books.Book book,int start,int end,boolean crop) throws IOException {
         if (!book.rich) throw new Problem("不支持此书籍格式");
         if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException("查找已取消");
-        return new Search(book, command(dir,"search").start());
+        ProcessBuilder pb;
+        if(book.pdf()) {
+            File decoder=new File(worker.getParentFile(),"libpluspages.so");
+            pb=new ProcessBuilder(decoder.getAbsolutePath(),"pdf-text","original.pdf").directory(dir);
+            pb.environment().clear();
+            pb.redirectError(new File("/dev/null"));
+        } else pb=command(dir,"search");
+        return new Search(book,pb.start(),start,end,crop);
     }
 
     private static final class Search implements Books.SearchSession {
@@ -121,7 +151,13 @@ final class Publication {
         // to kill a stuck child without spinning or polling between chapters.
         private final ExecutorService io = Executors.newSingleThreadExecutor(r -> new Thread(r,"book-search-pipe"));
 
-        Search(Books.Book book, Process child) {
+        private final int start,end;
+        private final boolean crop;
+
+        Search(Books.Book book, Process child,int start,int end,boolean crop) {
+            this.start=start;
+            this.end=end;
+            this.crop=crop;
             this.book = book;
             this.child = child;
             input = new DataInputStream(child.getInputStream());
@@ -130,6 +166,11 @@ final class Publication {
 
         private byte[] exchange(int spine) throws IOException {
             output.writeInt(spine);
+            if(book.pdf()) {
+                output.writeInt(start);
+                output.writeInt(end);
+                output.writeInt(crop?1:0);
+            }
             output.flush();
             int size = input.readInt();
             if (size < 0 || size > 8 * MIB) throw new Problem("无效的查找结果");
@@ -139,7 +180,7 @@ final class Publication {
         }
 
         @Override public JSONObject page(int index) throws IOException {
-            if (index < 0 || index >= book.count || book.fixed(index)) throw new Problem("无效的查找章节");
+            if (index < 0 || index >= book.count || book.fixed(index) && !book.pdf()) throw new Problem("无效的查找章节");
             try {
                 if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
                 Future<byte[]> transfer = io.submit(() -> exchange(book.spine(index)));
@@ -147,6 +188,21 @@ final class Publication {
                 // A zero frame means only this chapter failed. The next
                 // request can still use the same archive and reading index.
                 if (data.length == 0) throw new Problem("无法解析此章节");
+                if(book.pdf()) {
+                    // Only the selected hit has geometry. Scan replies contain a zero count and UTF-8.
+                    DataInputStream frame=new DataInputStream(new ByteArrayInputStream(data));
+                    int count=frame.readInt();
+                    if(count<0 || count>ReaderFind.MAX_QUERY || count*16>frame.available())
+                        throw new Problem("PDF 查找位置无效");
+                    JSONArray boxes=new JSONArray();
+                    for(int i=0;i<count*4;i++) {
+                        int value=frame.readInt();
+                        if(value<0 || value>1000000) throw new Problem("PDF 查找位置越界");
+                        boxes.put(value);
+                    }
+                    return new JSONObject().put("rects",boxes)
+                            .put("text",new String(data,4+count*16,frame.available(),UTF_8));
+                }
                 JSONObject result = new JSONObject(new String(data, UTF_8));
                 if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
                 if (!(result.opt("text") instanceof String) || result.optJSONArray("images") == null ||
@@ -185,6 +241,13 @@ final class Publication {
         } catch (JSONException e) { throw new IOException("书籍索引无效", e); }
     }
 
+    // A speculative open must never run a decoder or wait for its global lock.
+    static JSONObject openingPage(File dir,int index) throws IOException {
+        File cached=new File(dir,"flow3-"+index+".json");
+        return cached.isFile() && cached.length()<=256*1024?
+                json(cached,256*1024):null;
+    }
+
     static JSONObject meta(File dir) throws IOException {
         return json(new File(dir, "meta.json"), 4 * MIB);
     }
@@ -215,7 +278,7 @@ final class Publication {
         } catch (JSONException bad) { throw new IOException("无效的目录", bad); }
     }
 
-    JSONObject page(File dir, Books.Book b, int index, int width, int height, boolean single) throws IOException {
+    JSONObject page(File dir, Books.Book b, int index, int width, int height, boolean single, boolean crop) throws IOException {
         if (!b.rich || index < 0 || index >= b.count) throw new Problem("无效的章节");
         if (width <= 0 || height <= 0) throw new Problem("无效的页面尺寸");
         // Respect the shared decoder limits even with a foldable / external display.
@@ -225,9 +288,10 @@ final class Publication {
         File file = new File(dir, fixed ? "viewport.json" : "flow3-" + index + ".json");
         JSONObject value;
         synchronized (CACHE) {
-            if (fixed || !file.isFile()) run(dir, "page", Integer.toString(index),
-                    Integer.toString(Math.max(1,(int)(width*scale))),
-                    Integer.toString(Math.max(1,(int)(height*scale))), Boolean.toString(single));
+            String w=Integer.toString(Math.max(1,(int)(width*scale)));
+            String h=Integer.toString(Math.max(1,(int)(height*scale)));
+            if (b.sheets()) run(dir, "sheet", b.format, Integer.toString(index), w, h, Boolean.toString(crop));
+            else if (fixed || !file.isFile()) run(dir, "page", Integer.toString(index), w, h, Boolean.toString(single));
             // viewport.json is a per-book reply, read it before a second request can run.
             value = json(file, 8 * MIB);
         }

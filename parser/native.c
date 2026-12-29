@@ -145,6 +145,9 @@ static void resources(projection *p, const kl_epub *e, const image_table *images
         emit(p, "}");
     }
     emit(p, "]");
+}
+
+static void anchors(projection *p, const kl_core_document *d) {
     begin_array(p, "anchors");
     for (size_t i = 0; i < d->anchor_count; ++i) {
         const kl_core_document_anchor_map *a = &d->anchors[i];
@@ -212,6 +215,7 @@ static int save_projection(const char *dest, const kl_epub *e, const kl_book_not
         emit(&p, "}");
         formatting(&p, e);
         resources(&p, e, images);
+        anchors(&p, d);
         footnotes(&p, e, notes);
         emit(&p, "}");
         if (!fclose(p.out) && !p.failed) rc = rename(tmp, dest);
@@ -247,6 +251,13 @@ static int project(const char *json, size_t length, const char *title, const cha
         quoted(&p, epub.document.text);
         resources(&p, &epub, NULL);
         footnotes(&p, &epub, &notes);
+        // Keep search usable at the reply limit even if anchor metadata
+        // would overflow. Leave space for the final closing brace.
+        if (epub.document.anchor_count) {
+            projection extra = p;
+            anchors(&extra, &epub.document);
+            if (!extra.failed && extra.bytes < PROJECTION_LIMIT) p = extra;
+        }
         emit(&p, "}");
         if (!p.failed) rc = (int)p.bytes;
     } else rc = save_projection(dest, &epub, &notes, images);

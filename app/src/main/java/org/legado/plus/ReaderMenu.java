@@ -20,17 +20,19 @@ final class ReaderMenu {
     private final LinearLayout top;
     final TextView chapter,progress,count,previous,next,script,restore;
     final ImageView bookmark,notes,download;
-    final View toc,find,typography,device;
+    final View toc,find,typography,device,reviews,zoom,pages;
+    private final TextView zoomLabel;
     private final TextClock time;
     private final Page host;
     private boolean photo,visible,searching;
 
-    ReaderMenu(Page host,FrameLayout stage,ReaderViewport viewport,boolean online) {
+    ReaderMenu(Page host,FrameLayout stage,ReaderViewport viewport,Books.Book book) {
+        boolean online=book.online!=null;
         this.host=host;
         this.viewport=viewport;
         chapter=host.line("",12,SUB,false);
         chapter.setPadding(host.dp(20),0,host.dp(20),0);
-        stage.addView(chapter,new FrameLayout.LayoutParams(FULL,host.dp(29),Gravity.TOP));
+        stage.addView(chapter,new FrameLayout.LayoutParams(FULL,host.dp(ReadingStyle.HEADER),Gravity.TOP));
         time=new TextClock(host);
         time.setFormat12Hour("HH:mm");
         time.setFormat24Hour("HH:mm");
@@ -38,12 +40,12 @@ final class ReaderMenu {
         time.setTextColor(SUB);
         time.setGravity(Gravity.CENTER_VERTICAL);
         time.setPadding(host.dp(20),0,0,0);
-        stage.addView(time,new FrameLayout.LayoutParams(AUTO,host.dp(30),Gravity.BOTTOM|Gravity.START));
+        stage.addView(time,new FrameLayout.LayoutParams(AUTO,host.dp(ReadingStyle.FOOTER),Gravity.BOTTOM|Gravity.START));
         progress=host.line("",12,SUB,false);
         progress.setGravity(Gravity.CENTER);
         progress.setPadding(host.dp(10),0,host.dp(10),0);
         progress.setMinWidth(host.dp(82));
-        FrameLayout.LayoutParams info=new FrameLayout.LayoutParams(AUTO,host.dp(30),Gravity.BOTTOM|Gravity.END);
+        FrameLayout.LayoutParams info=new FrameLayout.LayoutParams(AUTO,host.dp(ReadingStyle.FOOTER),Gravity.BOTTOM|Gravity.END);
         info.setMargins(0,0,host.dp(9),0);
         stage.addView(progress,info);
 
@@ -54,11 +56,12 @@ final class ReaderMenu {
         overlay.setContentDescription("收起阅读菜单");
         stage.addView(overlay,FULL,FULL);
         header=host.row();
-        header.setPadding(host.dp(12),host.dp(2),host.dp(8),host.dp(2));
         header.setBackgroundColor(PAPER);
+        header.setPadding(host.dp(12),host.dp(2),host.dp(8),host.dp(2));
         header.setClickable(true);
-        TextView leave=host.button("书架",false,host::finish);
+        TextView leave=host.button(host.getIntent().getBooleanExtra("fromCatalog",false)?"返回":"书架",false,host::finish);
         leave.setCompoundDrawablesWithIntrinsicBounds(R.drawable.ic_back,0,0,0);
+        leave.setCompoundDrawableTintList(android.content.res.ColorStateList.valueOf(INK));
         leave.setMinHeight(0);
         leave.setPadding(host.dp(4),0,host.dp(14),0);
         header.addView(leave,AUTO,host.dp(36));
@@ -91,14 +94,20 @@ final class ReaderMenu {
         bottom.addView(navigation,FULL,AUTO);
         dock=host.row();
         dock.setBackground(host.fill(SOFT,15));
-        android.graphics.drawable.GradientDrawable divider=host.fill(0x33264a3e,0);
+        android.graphics.drawable.GradientDrawable divider=host.fill(Page.LINE,0);
         divider.setSize(Math.max(1,host.dp(.6f)),1);
         dock.setDividerDrawable(divider);
         dock.setDividerPadding(host.dp(22));
         dock.setShowDividers(LinearLayout.SHOW_DIVIDER_MIDDLE);
         toc=item("目录",R.drawable.ic_reader_toc);
         find=item("查找",R.drawable.ic_search);
+        pages=book.sheets()?item("页面",R.drawable.ic_tune):null;
+        reviews=online?item("评论",R.drawable.ic_reader_reviews):null;
+        if(reviews!=null) reviews.setVisibility(GONE);
         typography=item("排版",R.drawable.ic_reader_typography);
+        zoomLabel=host.line("放大",13,INK,false);
+        zoom=item(zoomLabel,R.drawable.ic_reader_zoom);
+        zoom.setVisibility(GONE);
         device=item("设备",R.drawable.ic_reader_device);
         LinearLayout.LayoutParams dockLayout=new LinearLayout.LayoutParams(FULL,AUTO);
         dockLayout.setMargins(host.dp(14),host.dp(9),host.dp(14),host.dp(9));
@@ -118,6 +127,7 @@ final class ReaderMenu {
     private ImageView icon(int image,String name) {
         ImageView button=new ImageView(host);
         button.setImageResource(image);
+        button.setImageTintList(android.content.res.ColorStateList.valueOf(INK));
         button.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
         button.setContentDescription(name);
         header.addView(button,host.dp(44),host.dp(46));
@@ -125,6 +135,10 @@ final class ReaderMenu {
     }
 
     private View item(String name,int image) {
+        return item(host.line(name,13,INK,false),image);
+    }
+
+    private View item(TextView label,int image) {
         // Center icon and label as one group, retaining the whole cell as the tap target.
         LinearLayout cell=host.column();
         cell.setGravity(Gravity.CENTER);
@@ -132,10 +146,10 @@ final class ReaderMenu {
         cell.setPadding(0,host.dp(16),0,host.dp(13));
         ImageView glyph=new ImageView(host);
         glyph.setImageResource(image);
+        glyph.setImageTintList(android.content.res.ColorStateList.valueOf(INK));
         glyph.setScaleType(ImageView.ScaleType.FIT_CENTER);
         glyph.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
         cell.addView(glyph,host.dp(22),host.dp(22));
-        TextView label=host.line(name,13,INK,false);
         label.setGravity(Gravity.CENTER);
         label.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
         cell.addView(label,FULL,AUTO);
@@ -147,13 +161,19 @@ final class ReaderMenu {
         bookmark.setImageResource(marked?R.drawable.ic_reader_marked:R.drawable.ic_reader_bookmark);
         bookmark.setContentDescription(marked?"移除书签":"添加书签");
     }
+    void zoomed(boolean enlarged) {
+        String name=enlarged?"还原":"放大";
+        if(name.equals(zoom.getContentDescription())) return;
+        zoom.setContentDescription(name);
+        zoomLabel.setText(name);
+    }
     void content(String name,boolean picture,boolean simplified) {
         photo=picture;
         chapter.setText(name);
         script.setVisibility(picture?GONE:VISIBLE);
         script.setText(simplified?"原":"简");
         script.setContentDescription(simplified?"显示原文":"转为简体");
-        progress.setBackground(picture?host.fill(0xddffffff,12):null);
+        progress.setBackground(picture?host.fill((WHITE&0xffffff)|0xdd000000,12):null);
         progress.setTextColor(picture?INK:SUB);
         show(visible);
     }

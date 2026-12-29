@@ -7,12 +7,14 @@ use std::{
     env,
     error::Error,
     ffi::{c_char, CString},
-    fs::{self, File},
+    fs::{self, File, OpenOptions},
+    io::{Read, Seek},
     path::Path,
 };
 include!(concat!(env!("OUT_DIR"), "/modules.rs"));
 
 mod dictionary;
+mod folio;
 mod fonts;
 mod layout;
 mod online;
@@ -41,12 +43,57 @@ extern "C" {
     ) -> i32;
 }
 
+// Keep the source untouched. Only the derived EPUB supplies chapters, images
+// and offsets. The original file still identifies the book on both devices.
+fn convert_document(dir: &Path, format: &str, url: &str, title: &str) -> Result<File> {
+    use document_import::Kind;
+    let path = dir.join(format!("original.{format}"));
+    let target = dir.join("book.epub");
+    let mut output = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(&target)?;
+    if matches!(format, "fb2" | "fbz") {
+        let mut input = Vec::new();
+        File::open(path)?
+            .take(fb2::MAX_FILE + 1)
+            .read_to_end(&mut input)?;
+        if input.len() as u64 > fb2::MAX_FILE {
+            return Err("large FB2".into());
+        }
+        fb2::convert(&input, format == "fbz", &mut output, title)?;
+        output.rewind()?;
+        return Ok(output);
+    }
+    let kind = match format {
+        "html" => Kind::Html,
+        "docx" => Kind::Docx,
+        "rtf" => Kind::Rtf,
+        _ => return Err("unsupported document".into()),
+    };
+    if path.metadata()?.len() > document_import::MAX_FILE {
+        return Err("large document".into());
+    }
+    let hash = url.strip_prefix("local://").ok_or("missing document id")?;
+    document_import::convert(&path, output, kind, title, hash)?;
+    Ok(File::open(target)?)
+}
+
 fn import(dir: &Path, format: &str, url: &str, title: &str) -> Result<()> {
     let inspected = match format {
+        "pdf" | "cbz" => return folio::import(dir, format, url, title),
         "epub" => epub::inspect_import(&mut File::open(dir.join("book.epub"))?, dir, title)?,
         "mobi" | "azw3" => {
             let mut file = mobi::convert(&dir.join(format!("original.{format}")), dir)?;
             epub::inspect(&mut file, title)?
+        }
+        "fb2" | "fbz" | "html" | "docx" | "rtf" => {
+            let mut file = convert_document(dir, format, url, title)?;
+            match epub::inspect(&mut file, title)? {
+                flow @ epub::Inspected::Flow(_) => flow,
+                _ => return Err("expected a reflowable document".into()),
+            }
         }
         _ => return Err("unsupported format".into()),
     };
@@ -153,6 +200,13 @@ fn run() -> Result<()> {
         [op, dir, format, url, title] if op == "import" => {
             import(Path::new(dir), format, url, title)
         }
+        [op, dir, format, index, width, height, crop] if op == "sheet" => folio::page(
+            Path::new(dir),
+            format,
+            index.parse()?,
+            layout::Viewport::new(width.parse()?, height.parse()?, true)?,
+            crop.parse()?,
+        ),
         [op, dir, index, width, height, single] if op == "page" => page(
             Path::new(dir),
             index.parse()?,

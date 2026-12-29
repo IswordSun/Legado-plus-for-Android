@@ -15,7 +15,6 @@ import android.widget.Switch;
 import android.widget.TextView;
 import java.util.Objects;
 import static org.legado.plus.Page.*;
-import static org.legado.plus.ReadingStyle.FONTS;
 import static org.legado.plus.ReadingStyle.PRESETS;
 
 /** Editing is local to this panel. Saving a slot never changes the reader. */
@@ -23,12 +22,12 @@ final class ReaderThemePanel {
     interface Actions {
         void close();
         void apply(ReadingStyle style);
+        void importFont();
     }
 
     private enum Step { MAIN, FONT, SLOTS, OVERWRITE, DELETE }
     record State(ReadingStyle draft,int theme,Step step,int slot,ReadingStyle expected,
                  int position,int subPosition) {}
-    private static final int RED=0xffa43d27;
     private final Page page;
     private final Actions actions;
     private final ReadingStyle[] slots=new ReadingStyle[3];
@@ -37,7 +36,7 @@ final class ReaderThemePanel {
     private Dialog dialog;
     private ScrollView settings;
     private TextView summary,font,first,second;
-    private LinearLayout sample;
+    private LinearLayout sample,fontList;
     private Slider size,weight,line,paragraph,margin,top,bottom;
     private Switch indent,skipBlank;
     private ReadingStyle draft,expected;
@@ -109,7 +108,7 @@ final class ReaderThemePanel {
     private void render() {
         dismiss();
         if(page.isFinishing() || page.isDestroyed()) return;
-        Dialog d=dialog=new Dialog(page,android.R.style.Theme_Material_Light_Dialog_NoActionBar);
+        Dialog d=dialog=new Dialog(page,Page.dialogTheme);
         d.setCanceledOnTouchOutside(false);
         d.setOnCancelListener(v->{ if(dialog==d) back(); });
         d.getWindow().setBackgroundDrawable(page.fill(PAPER,22));
@@ -121,8 +120,8 @@ final class ReaderThemePanel {
         var metrics=page.getResources().getDisplayMetrics();
         int w=host.getWidth()>0?host.getWidth():metrics.widthPixels;
         int h=host.getHeight()>0?host.getHeight():metrics.heightPixels;
-        boolean main=step==Step.MAIN;
-        int width=Math.max(1,Math.min(w-page.dp(24),page.dp(main?wide?820:550:460)));
+        boolean editing=step==Step.MAIN || step==Step.FONT;
+        int width=Math.max(1,Math.min(w-page.dp(24),page.dp(editing?wide?820:550:460)));
         int height=Math.max(1,Math.min(h-page.dp(70),page.dp(748)));
         String title=switch(step) {
             case MAIN -> "阅读主题";
@@ -135,10 +134,11 @@ final class ReaderThemePanel {
         page.add(head,page.line(title,19,INK,true),0,AUTO,1);
         head.setMinimumHeight(page.dp(48));
         root.addView(head,FULL,AUTO);
-        if(main) {
-            head.addView(link("保存与管理",GREEN,()->go(Step.SLOTS)));
+        if(editing) {
+            head.addView(step==Step.FONT?link("返回排版",GREEN,this::back):
+                    link("保存与管理",GREEN,()->go(Step.SLOTS)));
             if(wide) {
-                head.addView(link("取消",SUB,this::back));
+                head.addView(link("取消",SUB,actions::close));
                 head.addView(page.button("应用",true,live(()->actions.apply(draft))));
                 page.gap(root,6);
             }
@@ -153,13 +153,12 @@ final class ReaderThemePanel {
             LinearLayout body=page.column();
             settings.addView(body,FULL,AUTO);
             page.add(root,settings,FULL,AUTO,1);
-            if(step==Step.FONT) fonts(body);
-            else if(step==Step.SLOTS) manage(body);
+            if(step==Step.SLOTS) manage(body);
             else confirm(root,body);
         }
-        d.show();
-        d.getWindow().setLayout(width,main?height:AUTO);
-        int y=main?position:confirming()?0:subPosition;
+        ReaderDisplay.show(d);
+        d.getWindow().setLayout(width,editing?height:AUTO);
+        int y=step==Step.MAIN?position:confirming()?0:subPosition;
         ScrollView view=settings;
         if(y>0) view.post(()->view.scrollTo(0,y));
     }
@@ -176,10 +175,10 @@ final class ReaderThemePanel {
 
     private void footer(LinearLayout root,String title,Runnable fn) {
         LinearLayout bar=page.row();
-        page.add(bar,page.button("取消",false,live(this::back)),0,AUTO,1);
+        page.add(bar,page.button("取消",false,live(confirming()?this::back:actions::close)),0,AUTO,1);
         page.gap(bar,10);
         TextView primary=page.button(title,true,live(fn));
-        if(step==Step.DELETE) primary.setBackground(page.fill(RED,15));
+        if(step==Step.DELETE) primary.setBackground(page.fill(Page.ERROR,15));
         page.add(bar,primary,0,AUTO,1.45f);
         root.addView(bar,FULL,AUTO);
     }
@@ -195,7 +194,7 @@ final class ReaderThemePanel {
         settings.addView(body,FULL,AUTO);
         page.add(content,settings,wide?0:FULL,wide?FULL:0,wide ? .58f : 1);
 
-        var card=page.fill(WHITE,15);
+        var card=page.fill(PAPER,15);
         card.setStroke(Math.max(1,page.dp(.7f)),LINE);
         preview.setBackground(card);
         summary=page.line("",13,GREEN,true);
@@ -211,10 +210,14 @@ final class ReaderThemePanel {
         sample.addView(first,FULL,AUTO);
         sample.addView(second,FULL,AUTO);
         sample.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->{
-            if(v==sample && step==Step.MAIN && r-l!=or-ol) preview();
+            if(v==sample && r-l!=or-ol) preview();
         });
         paper.addView(sample,FULL,AUTO);
         page.add(preview,paper,FULL,0,1);
+        if(step==Step.FONT) {
+            fonts(body);
+            return;
+        }
 
         themeRow(body,false);
         themeRow(body,true);
@@ -222,15 +225,16 @@ final class ReaderThemePanel {
         fonts.setMinimumHeight(page.dp(50));
         page.add(fonts,page.label("正文字体",15,INK,false),0,AUTO,1);
         font=page.line("",15,GREEN,true);
+        font.setMaxWidth(page.dp(narrow?108:164));
         fonts.addView(font,AUTO,AUTO);
         fonts.addView(new Glyph(page,"next",GREEN,16),page.dp(24),page.dp(42));
         page.action(fonts,null,live(()->go(Step.FONT)));
         body.addView(fonts,FULL,AUTO);
         size=new Slider(body,"字号",12,42);
         weight=new Slider(body,"加粗",0,6);
-        line=new Slider(body,"行距",0,24);
-        paragraph=new Slider(body,"段距",0,36);
-        margin=new Slider(body,"左右边距",4,52);
+        line=new Slider(body,"行间距",0,24);
+        paragraph=new Slider(body,"段间距",0,36);
+        margin=new Slider(body,"侧边距",4,52);
         top=new Slider(body,"上边距",0,60);
         bottom=new Slider(body,"下边距",0,60);
         page.rule(body);
@@ -294,7 +298,7 @@ final class ReaderThemePanel {
         box.setMinimumHeight(page.dp(50));
         int[][] states={{android.R.attr.state_checked},{}};
         box.setThumbTintList(new ColorStateList(states,new int[]{GREEN,SUB}));
-        box.setTrackTintList(new ColorStateList(states,new int[]{0xff9ecbb4,LINE}));
+        box.setTrackTintList(new ColorStateList(states,new int[]{AppAppearance.mix(Page.SOFT,Page.GREEN,.4f),LINE}));
         box.setOnCheckedChangeListener((v,checked)->changed());
         return box;
     }
@@ -385,7 +389,7 @@ final class ReaderThemePanel {
             choice.setTextColor(active?WHITE:GREEN);
             choice.setBackground(page.fill(active?GREEN:SOFT,13));
         }
-        font.setText(FONTS[draft.font()]);
+        font.setText(LocalFonts.name(page,draft.font()));
         ((ScrollView)sample.getParent()).scrollTo(0,0);
         size.show(draft.size());
         weight.show(draft.weight());
@@ -397,7 +401,11 @@ final class ReaderThemePanel {
         indent.setChecked(draft.indent());
         skipBlank.setChecked(draft.skipBlank());
         binding=false;
-        summary.setText((theme<0?"自选排版":name(theme))+"  ·  "+FONTS[draft.font()]+"  ·  "+draft.size()+" 号");
+        refreshSample();
+    }
+
+    private void refreshSample() {
+        summary.setText((theme<0?"自选排版":name(theme))+"  ·  "+LocalFonts.name(page,draft.font())+"  ·  "+draft.size()+" 号");
         preview();
     }
 
@@ -422,30 +430,62 @@ final class ReaderThemePanel {
         text.setText(line);
     }
 
-    private void fonts(LinearLayout body) {
-        for(int i=0;i<FONTS.length;i++) {
-            int index=i;
-            boolean checked=i==draft.font();
-            LinearLayout row=page.row();
-            row.setPadding(page.dp(12),page.dp(8),page.dp(12),page.dp(8));
-            row.setMinimumHeight(page.dp(54));
-            page.add(row,page.label(FONTS[i],16,checked?GREEN:INK,checked),0,AUTO,1);
-            TextView sample=page.label("Aa 123",18,checked?GREEN:SUB,false);
-            sample.setTypeface(ReadingStyle.preset(0,i).face());
-            row.addView(sample,AUTO,AUTO);
-            row.setSelected(checked);
-            if(checked) row.setBackground(page.fill(SOFT,12));
-            page.action(row,FONTS[i],live(()->{
-                draft=new ReadingStyle(index,draft.size(),draft.weight(),draft.line(),draft.paragraph(),
-                        draft.margin(),draft.top(),draft.bottom(),draft.indent(),draft.skipBlank());
-                go(Step.MAIN);
-            }));
-            body.addView(row,FULL,AUTO);
+    void importedFont(int index) {
+        if(step!=Step.FONT) {
+            page.message("字体已导入，可在正文字体中选择");
+            return;
         }
+        if(fontList.findViewWithTag(index)==null) addFont(index);
+        chooseFont(index);
+        View row=fontList.findViewWithTag(index);
+        row.post(()->row.requestRectangleOnScreen(new android.graphics.Rect(0,0,row.getWidth(),row.getHeight()),true));
+    }
+
+    private void chooseFont(int index) {
+        if(index==draft.font()) return;
+        View previous=fontList.findViewWithTag(draft.font());
+        if(previous!=null) selectRow(previous,false);
+        draft=new ReadingStyle(index,draft.size(),draft.weight(),draft.line(),draft.paragraph(),
+                draft.margin(),draft.top(),draft.bottom(),draft.indent(),draft.skipBlank());
+        selectRow(fontList.findViewWithTag(index),true);
+        theme=match();
+        refreshSample();
+    }
+
+    private void selectRow(View row,boolean checked) {
+        row.setSelected(checked);
+        row.setBackground(checked?page.fill(SOFT,12):null);
+    }
+
+    private void fonts(LinearLayout body) {
+        LinearLayout tools=page.row();
+        page.add(tools,page.label("TTF、OTF、TTC · 最大 64 MiB",13,SUB,false),0,AUTO,1);
+        tools.addView(link("导入字体",GREEN,actions::importFont));
+        body.addView(tools,FULL,AUTO);
+        fontList=page.column();
+        body.addView(fontList,FULL,AUTO);
+        for(int i:LocalFonts.ids(page)) addFont(i);
+        theme=match();
+        refreshSample();
+    }
+
+    private void addFont(int id) {
+        String name=LocalFonts.name(page,id);
+        LinearLayout row=page.row();
+        row.setTag(id);
+        row.setPadding(page.dp(10),page.dp(8),page.dp(10),page.dp(8));
+        row.setMinimumHeight(page.dp(54));
+        page.add(row,page.line(name,16,INK,false),0,AUTO,1);
+        TextView example=page.line(narrow?"山水 Aa":"山水 Aa 123",18,GREEN,false);
+        example.setTypeface(ReadingStyle.preset(0,id).face(page));
+        row.addView(example,AUTO,AUTO);
+        selectRow(row,id==draft.font());
+        page.action(row,name,live(()->chooseFont(id)));
+        fontList.addView(row,FULL,AUTO);
     }
 
     private String describe(ReadingStyle style) {
-        return FONTS[style.font()]+" · "+style.size()+" 号 · 行距 "+style.line()+" · 段距 "+style.paragraph();
+        return LocalFonts.name(page,style.font())+" · "+style.size()+" 号 · 行间距 "+style.line()+" · 段间距 "+style.paragraph();
     }
 
     private void manage(LinearLayout body) {
@@ -471,7 +511,7 @@ final class ReaderThemePanel {
                     go(Step.MAIN);
                 }));
                 TextView overwrite=link("覆盖",GREEN,()->ask(index,Step.OVERWRITE));
-                TextView delete=link("删除",RED,()->ask(index,Step.DELETE));
+                TextView delete=link("删除",Page.ERROR,()->ask(index,Step.DELETE));
                 overwrite.setContentDescription("覆盖"+title);
                 delete.setContentDescription("删除"+title);
                 row.addView(overwrite,AUTO,AUTO);

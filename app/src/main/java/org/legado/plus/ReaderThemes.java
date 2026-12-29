@@ -2,6 +2,7 @@
 package org.legado.plus;
 
 import android.view.View;
+import android.content.Intent;
 import java.util.function.Consumer;
 
 /** A retained draft never holds a reference to the old activity or dialog. */
@@ -36,6 +37,10 @@ final class ReaderThemes implements ReaderThemePanel.Actions {
         host.addOnLayoutChangeListener(resize);
         panel=new ReaderThemePanel(page,this);
         panel.show(draft);
+        if(pendingFont>=0) {
+            panel.importedFont(pendingFont);
+            pendingFont=-1;
+        }
         draft=null;
     }
     ReaderThemePanel.State state() { return panel==null?draft:panel.state(); }
@@ -55,6 +60,42 @@ final class ReaderThemes implements ReaderThemePanel.Actions {
         panel.dismiss();
         panel=null;
         draft=null;
+    }
+    private static final int PICK_FONT=748;
+    private boolean importing;
+    private int pendingFont=-1;
+    @Override public void importFont() {
+        if(importing) { page.message("正在导入字体"); return; }
+        // Some providers expose fonts as application/octet-stream.
+        Intent intent=new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
+        try { page.startActivityForResult(intent,PICK_FONT); }
+        catch(android.content.ActivityNotFoundException e) { page.message("请先安装系统文件选择器"); }
+    }
+    boolean result(int request,int result,Intent data) {
+        if(request!=PICK_FONT) return false;
+        if(result!=Page.RESULT_OK || data==null || data.getData()==null) return true;
+        var uri=data.getData();
+        importing=true;
+        new Thread(()->{
+            try {
+                int id=LocalFonts.install(page.getApplicationContext(),uri);
+                page.runOnUiThread(()->{
+                    importing=false;
+                    if(page.isFinishing() || page.isDestroyed()) return;
+                    if(panel!=null) panel.importedFont(id);
+                    else if(draft!=null) pendingFont=id;
+                    else page.message("字体已导入，可在正文字体中选择");
+                });
+            } catch(Exception invalid) {
+                page.runOnUiThread(()->{
+                    importing=false;
+                    if(!page.isFinishing() && !page.isDestroyed())
+                        page.message("无法导入，请选择 64 MiB 以内的有效字体文件");
+                });
+            }
+        },"import-reader-font").start();
+        return true;
     }
     @Override public void apply(ReadingStyle style) {
         if(!style.save(page)) {page.message("未能保存排版，请检查存储空间");return;}

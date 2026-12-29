@@ -42,6 +42,7 @@ public final class MainActivity extends Activity {
     private boolean home, checking;
     private Portal current;
     private ReadingSession keyboard;
+    private String selectedSource, loginHost;
     private EditText account, password;
     private final Runnable expire = () -> finishPage("配对已过期", "请在 Kindle 上重新打开辅助授权，再扫描新的二维码。");
     private final Runnable expireInput = () -> finishPage("配对已过期", "请在 Kindle 上重新打开手机登录，再扫描新的二维码。");
@@ -67,7 +68,19 @@ public final class MainActivity extends Activity {
             }
         });
         setContentView(scroll);
-        String input = state == null ? Browser.testPair(getIntent()) : null;
+        Intent intent=getIntent();
+        if ("org.legado.plus.SOURCE_LOGIN".equals(intent.getAction())) {
+            if (!getPackageName().equals(getCallingPackage())) { finish();return; }
+            String name=intent.getStringExtra("sourceCaption");
+            loginHost=intent.getStringExtra("loginHost");
+            selectedSource=name==null?"":InputForm.caption(name);
+            if (selectedSource.isEmpty() || loginHost==null) {
+                text("书源信息不完整，请返回书源管理重新选择。",16,MUTED,28,false);
+                action("返回书源管理",true,v->finish());
+                return;
+            }
+        }
+        String input = state == null ? Browser.testPair(intent) : null;
         if (input != null) {
             connect(input);
             return;
@@ -163,16 +176,29 @@ public final class MainActivity extends Activity {
         art.setImageResource(R.drawable.pair);
         art.setBackground(box(0xffe8efe7,0));
         add(art,192,32);
-        text("连接 Kindle",30,INK,24,true);
-        text("连接同一可信 Wi-Fi。在 Kindle 上打开书源登录页，选择「手机登录」后扫码。登录成功后，Kindle 可独立搜书、在线阅读和下载。",16,MUTED,10,false);
+        if(selectedSource==null) {
+            text("连接 Kindle",30,INK,24,true);
+            text("连接同一可信 Wi-Fi。在 Kindle 上打开书源登录页，选择「手机登录」后扫码。",16,MUTED,10,false);
+        } else {
+            text("登录 Kindle 书源",24,INK,22,true);
+            text(selectedSource,19,GREEN,10,true).setTextDirection(View.TEXT_DIRECTION_LTR);
+            text("两台设备连接同一 Wi-Fi。在 Kindle 的「搜书 → 书源管理」中找到同一书源，点「登录」。",16,MUTED,14,false);
+            text(loginHost.isEmpty()?"打开登录表单，点「手机登录」，再用本机扫描配对码。登录状态保存在 Kindle。":
+                    "在 Kindle 打开「辅助授权」。只有网站发放设备授权后，Kindle 才能独立访问。",16,MUTED,8,false);
+        }
         action("扫描配对码",true,v -> startActivityForResult(new Intent(this,ScanActivity.class),SCAN));
-        action("手动输入地址和访问码",false,v -> manual(null));
-        text("只扫描自己手中 Kindle 的配对码。访问码仅用于辅助授权。",14,MUTED,22,false);
+        if(selectedSource==null || !loginHost.isEmpty()) {
+            action("手动输入地址和访问码",false,v -> manual(null));
+            text("只扫描自己手中 Kindle 的配对码。访问码仅用于辅助授权。",14,MUTED,22,false);
+        } else text("没有「手机登录」时，请按 Kindle 上的书源提示操作。",14,MUTED,18,false);
     }
 
     @Override protected void onActivityResult(int request,int result,Intent data) {
         super.onActivityResult(request,result,data);
-        if (request==SCAN && result==RESULT_FIRST_USER) manual(null);
+        if (request==SCAN && result==RESULT_FIRST_USER) {
+            if(selectedSource==null || !loginHost.isEmpty()) manual(null);
+            else finishPage("请使用手机登录码","账号登录需要扫描 Kindle 上的二维码，不能使用访问码。");
+        }
         else if (request==SCAN && result==RESULT_OK && data!=null) {
             String raw=data.getStringExtra("qr");
             if (raw!=null) connect(raw);
@@ -259,6 +285,10 @@ public final class MainActivity extends Activity {
     }
 
     private void showKeyboard(Pairing pair,ReadingSession session,int id) {
+        if(selectedSource!=null && !selectedSource.equals(InputForm.caption(session.source))) {
+            finishPage("书源不一致","请在 Kindle 上打开「"+selectedSource+"」重新扫码。");
+            return;
+        }
         header();
         ui.postDelayed(expireInput,165000);
         text(session.loginAvailable ? "登录 Kindle 书源" : "手机填表",27,INK,22,true);
@@ -323,10 +353,15 @@ public final class MainActivity extends Activity {
         try {
             pair=Pairing.parse(input,Browser.LAB);
         } catch (IllegalArgumentException invalid) {
-            manual("请使用 Kindle 辅助授权页的局域网地址、端口和访问码。");
+            if(selectedSource!=null && loginHost.isEmpty()) finishPage("配对码无效","请重新扫描 Kindle 上的手机登录码。");
+            else manual("请使用 Kindle 辅助授权页的局域网地址、端口和访问码。");
             return;
         }
         reset();
+        if(selectedSource!=null && (loginHost.isEmpty() ? !pair.input : pair.pin==null)) {
+            finishPage("配对码类型不符",loginHost.isEmpty()?"请扫描「手机登录」的配对码。":"请扫描「辅助授权」的配对码。");
+            return;
+        }
         if (pair.input) {
             connectKeyboard(pair);
             return;
@@ -343,6 +378,10 @@ public final class MainActivity extends Activity {
                 Portal portal=new Portal(getApplicationContext(),pair).open();
                 ui.post(() -> {
                     if (id!=generation) return;
+                    if(selectedSource!=null && !loginHost.equals(portal.host)) {
+                        finishPage("授权网站不一致","请确认书源的登录网站与 Kindle 上的域名一致。");
+                        return;
+                    }
                     current=portal;
                     ui.postDelayed(expire,165000);
                     review(false);
@@ -441,7 +480,10 @@ public final class MainActivity extends Activity {
         header();
         text(title,27,INK,68,true);
         text(detail,16,MUTED,14,false);
-        action("返回首页",true,v -> startPage());
+        if(selectedSource!=null) {
+            action("返回书源管理",true,v -> finish());
+            action("重新配对",false,v -> startPage());
+        } else action("返回首页",true,v -> startPage());
     }
 
     @Override public void onBackPressed() {

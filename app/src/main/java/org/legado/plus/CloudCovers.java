@@ -5,10 +5,9 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
-import android.graphics.Canvas;
+import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.os.SystemClock;
-import android.util.LruCache;
 import android.view.View;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
@@ -32,9 +31,7 @@ final class CloudCovers {
     private static final Pattern HASH=Pattern.compile("[0-9a-f]{64}");
     private static final ExecutorService DISK=Executors.newSingleThreadExecutor();
     private static final Set<String> INVALID=ConcurrentHashMap.newKeySet();
-    private static final LruCache<String,Bitmap> CACHE=new LruCache<String,Bitmap>(4*1024*1024) {
-        @Override protected int sizeOf(String key,Bitmap bitmap) { return bitmap.getAllocationByteCount(); }
-    };
+    private static final CoverCache CACHE=new CoverCache();
 
     private CloudCovers() {}
 
@@ -55,27 +52,49 @@ final class CloudCovers {
     static void bind(Context c,Book b,FrameLayout tile) {
         if(!b.cloud && !b.kindle) return;
         String account=DavAccount.get(c).id;
-        layer(c,tile,image->DISK.execute(()->load(c.getApplicationContext(),b,account,image)));
+        Context app=c.getApplicationContext();
+        layer(c,tile,image->{
+            if(!account.equals(DavAccount.get(app).id)) return;
+            // Rebind the final cover before the first frame, including after a sync
+            // notification rebuilt the shelf. A lower-priority hit is provisional.
+            SharedPreferences index=index(app,account);
+            boolean original=custom(index,b).isEmpty();
+            if(original && b.online!=null) {
+                Bitmap ready=OnlineCovers.peek(account,b.online,b.online.coverUrl);
+                if(ready!=null) { paint(image,ready);return; }
+                Bitmap fallback=OnlineCovers.peek(account,b.online,b.online.coverFallback);
+                if(fallback!=null) {
+                    paint(image,fallback);
+                    // A previous failure may have recovered. Retry the preferred
+                    // image using the ordinary backoff without erasing this one.
+                    DISK.execute(()->OnlineCovers.bind(image,account,b));
+                    return;
+                }
+            }
+            if(original && !b.cloud && b.rich) {
+                Bitmap embedded=CACHE.get("embedded:"+b.id);
+                if(embedded!=null) { paint(image,embedded);return; }
+            }
+            String hash=index.getString(b.id,"");
+            Bitmap thumb=hash.isEmpty()?null:CACHE.get(account+hash);
+            if(thumb!=null) {
+                paint(image,thumb);
+                if(!original || ((b.cloud || !b.rich) && b.online==null)) return;
+            }
+            DISK.execute(()->load(app,b,account,image));
+        });
     }
 
     static void layer(Context c,FrameLayout tile,java.util.function.Consumer<ImageView> start) {
         View art=tile.getChildAt(0);
         // Intrinsic PNG dimensions must not stretch a grid cell or displace its badge.
         ImageView image=new ImageView(c) {
-            private boolean requested;
             @Override protected void onMeasure(int width,int height) {
                 setMeasuredDimension(art.getMeasuredWidth(),art.getMeasuredHeight());
             }
-            @Override protected void onDetachedFromWindow() {
-                requested=false;
-                super.onDetachedFromWindow();
-            }
-            @Override protected void onDraw(Canvas canvas) {
-                if(!requested) {
-                    requested=true;
-                    start.accept(this);
-                }
-                super.onDraw(canvas);
+            @Override protected void onAttachedToWindow() {
+                super.onAttachedToWindow();
+                start.accept(this);
             }
         };
         image.setElevation(art.getElevation());
@@ -108,13 +127,20 @@ final class CloudCovers {
         image.post(()->{
             if(originalFor!=null && !custom(index(app,account),originalFor).isEmpty()) return;
             if(!image.isAttachedToWindow() || !account.equals(DavAccount.get(app).id)) return;
+            paint(image,bitmap);
+        });
+    }
+
+    private static void paint(ImageView image,Bitmap bitmap) {
+        if(image.getDrawable() instanceof BitmapDrawable d && d.getBitmap()==bitmap) return;
+        if(image.getBackground()==null) {
             GradientDrawable white=new GradientDrawable();
             white.setColor(0xffffffff);
             white.setCornerRadius(4*image.getResources().getDisplayMetrics().density);
             image.setBackground(white);
             image.setClipToOutline(true);
-            image.setImageBitmap(bitmap);
-        });
+        }
+        image.setImageBitmap(bitmap);
     }
 
     private static Bitmap embedded(Context app,Book book) {

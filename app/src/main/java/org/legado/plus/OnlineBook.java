@@ -111,16 +111,19 @@ final class OnlineBook {
         File[] old=directory.listFiles(f->f.getName().endsWith(".toc") && !f.equals(index));
         if(old!=null) for(File previous:old) previous.delete();
     }
-    synchronized List<String> titles() throws IOException {
-        if(titles==null) {
-            try {
-                String raw=new String(read(index,MAX_TOC),UTF_8);
-                if(!Wire.digest(raw).equals(catalog)) throw new IOException();
-                index(new JSONArray(raw));
-            } catch(IOException | JSONException invalid) {
-                throw new Online.Problem("本机目录已损坏，请重新开书并点重试");
-            }
+    synchronized JSONArray catalogRows() throws IOException {
+        try {
+            String raw=new String(read(index,MAX_TOC),UTF_8);
+            if(!Wire.digest(raw).equals(catalog)) throw new IOException();
+            JSONArray rows=new JSONArray(raw);
+            if(titles==null) index(rows);
+            return rows;
+        } catch(IOException | JSONException invalid) {
+            throw new Online.Problem("本机目录已损坏，请重新开书并点重试");
         }
+    }
+    synchronized List<String> titles() throws IOException {
+        if(titles==null) catalogRows();
         return titles;
     }
     // An open reader can have a warm table even if the disk copy was lost.

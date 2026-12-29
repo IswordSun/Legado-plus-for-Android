@@ -31,8 +31,7 @@ final class TxtPosition {
         owner = id;
         chapter = url;
         raw = text;
-        int newline = text.indexOf('\n');
-        hidden = !rich && newline >= 0 && TxtIndex.trim(text.substring(0, newline)).equals(title) ? newline + 1 : 0;
+        hidden = rich ? 0 : bodyStart(text,title);
         body = text.substring(hidden);
         utf8 = text.getBytes(UTF_8);
         // A fixed page has a synthetic image placeholder, not chapter text.
@@ -45,6 +44,11 @@ final class TxtPosition {
             pos += cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4;
             boundaries[i + 1] = pos;
         }
+    }
+
+    static int bodyStart(String text,String title) {
+        int newline=text.indexOf('\n');
+        return newline>=0 && TxtIndex.trim(text.substring(0,newline)).equals(title)?newline+1:0;
     }
 
     static String hash(byte[] utf8) {

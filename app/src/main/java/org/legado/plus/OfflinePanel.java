@@ -42,7 +42,7 @@ final class OfflinePanel extends Dialog implements ActivityLifecycleCallbacks {
     }
 
     private OfflinePanel(Page owner,Book selected,int chapter,ReaderContents.Choose jump) {
-        super(owner,android.R.style.Theme_Material_Light_Dialog_NoActionBar);
+        super(owner,Page.dialogTheme);
         p=owner; book=selected; choose=jump;
         current=Math.max(0,Math.min(chapter,book.count-1));
         queue=OfflineQueue.get(p);
@@ -100,7 +100,7 @@ final class OfflinePanel extends Dialog implements ActivityLifecycleCallbacks {
         progress.setProgressTintList(ColorStateList.valueOf(GREEN));
         progress.setProgressBackgroundTintList(ColorStateList.valueOf(SOFT));
         body.addView(progress,FULL,p.dp(16));
-        notice=p.label("",14,0xffa4421f,false);
+        notice=p.label("",14,Page.ERROR,false);
         notice.setPadding(0,p.dp(6),0,0);
         body.addView(notice);
         buttons=p.column();
@@ -209,7 +209,7 @@ final class OfflinePanel extends Dialog implements ActivityLifecycleCallbacks {
         stored.setText(valid?String.valueOf(s.ready):"—");
         absent.setText(valid?String.valueOf(s.missing):"—");
         damaged.setText(valid?String.valueOf(s.broken):"—");
-        damaged.setTextColor(valid && s.broken>0?0xffa4421f:INK);
+        damaged.setTextColor(valid && s.broken>0?Page.ERROR:INK);
         String detail="";
         if(valid) {
             if(s.missingImages>0) detail=s.imageChapters+" 章缺 "+s.missingImages+" 处插图";

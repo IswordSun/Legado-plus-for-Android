@@ -78,15 +78,19 @@ fn render(dir: &Path, args: &[String], links: bool, dest: &Path) -> ReaderResult
     } else {
         0
     };
-    let png = &bytes[offset..];
+    save_png(dir, dest, &bytes[offset..])?;
+    bytes.truncate(offset);
+    Ok(bytes)
+}
+
+pub fn save_png(dir: &Path, dest: &Path, png: &[u8]) -> ReaderResult<()> {
     if !png.starts_with(b"\x89PNG\r\n\x1a\n") || !png.ends_with(b"IEND\xaeB\x60\x82") {
         return Err("invalid page raster".into());
     }
     let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
     tmp.write_all(png)?;
     tmp.persist(dest)?;
-    bytes.truncate(offset);
-    Ok(bytes)
+    Ok(())
 }
 
 pub fn fixed(
@@ -129,18 +133,28 @@ pub fn fixed(
     let right = members[1]
         .as_ref()
         .map(|_| if pair && !index.rtl { last } else { first });
-    let root = dir.join("images");
-    fs::create_dir_all(&root)?;
     // Both leaves of a spread share the raster and its original link geometry.
     let name = format!("fxl-v3-{first}-{}-{}-{}", v.width, v.height, spread as u8);
+    cached(dir, &name, |image| {
+        let rows = render(dir, &args, true, image)?;
+        let hotspots = epub_links(&rows, book, &members, &v);
+        Ok(json!({"text":"\u{fffc}","fixed":true,"rtl":index.rtl,
+            "first":first,"last":last,"spread":spread,"left":left,"right":right,"hotspots":hotspots,
+            "images":[{"start":0,"end":3,"file":image,"width":v.width,"height":v.height}]}))
+    })
+}
+
+pub fn cached(
+    dir: &Path,
+    name: &str,
+    draw: impl FnOnce(&Path) -> ReaderResult<Value>,
+) -> ReaderResult<()> {
+    let root = dir.join("images");
+    fs::create_dir_all(&root)?;
     let image = root.join(format!("{name}.png"));
     let target = root.join(format!("{name}.json"));
     if !image.is_file() || !target.is_file() {
-        let rows = render(dir, &args, true, &image)?;
-        let hotspots = epub_links(&rows, book, &members, &v);
-        let result = json!({"text":"\u{fffc}","fixed":true,"rtl":index.rtl,
-            "first":first,"last":last,"spread":spread,"left":left,"right":right,"hotspots":hotspots,
-            "images":[{"start":0,"end":3,"file":image,"width":v.width,"height":v.height}]});
+        let result = draw(&image)?;
         let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
         serde_json::to_writer(&mut tmp, &result)?;
         tmp.persist(&target)?;

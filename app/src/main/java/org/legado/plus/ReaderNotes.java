@@ -11,11 +11,48 @@ import java.io.Writer;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.TreeSet;
+import java.util.concurrent.ConcurrentHashMap;
 
-/** A snapshot of annotations in reading order. Filtering and export never load chapters. */
+/** Per-reader chapter labels. Filtering, editing and export never load chapters. */
 final class ReaderNotes {
-    private ReaderNotes() {}
-    record Item(Marks.Entry entry, int chapter, String title, String kind) {}
+    record Item(Marks.Entry entry, int chapter, int section, String title, String kind, boolean fixed) {}
+    private record Outline(String address, String document, ChapterStops.Ranges bytes) {}
+    private final ConcurrentHashMap<Integer,Outline> outlines = new ConcurrentHashMap<>();
+
+    // Keep only offsets and labels, never the text, illustration data or parsed book.
+    void remember(int chapter, TxtPosition page, ChapterStops.Ranges ranges) {
+        if (ranges.labels != null)
+            outlines.put(chapter, new Outline(page.chapter, page.document, ranges.byteRanges(page)));
+    }
+
+    // Called on the book worker. A sync can bring in notes for a shared spine
+    // that the reader hasn't visited. Open only those spines, once per batch.
+    void prepare(Books books, Books.Book book, ChapterStops stops, List<Marks.Entry> entries) {
+        if (!book.rich || stops == null || entries.isEmpty()) return;
+        TreeSet<Integer> pending = new TreeSet<>();
+        for (Marks.Entry mark : entries) {
+            int index = book.markIndex(mark);
+            if (stops.shared(index) && !book.fixed(index) && !outlines.containsKey(index))
+                pending.add(index);
+        }
+        if (pending.isEmpty()) return;
+        try (Books.SearchSession reader = books.openSearch(book)) {
+            for (int index : pending) {
+                if (Thread.currentThread().isInterrupted()) return;
+                try {
+                    var doc = reader.page(index);
+                    TxtPosition page = new TxtPosition(book.id, book.address(index), "",
+                            doc.optString("text"), true, false);
+                    remember(index, page, stops.ranges(index, page, doc));
+                } catch (IOException unreadable) {
+                    if (reader.closed()) return;
+                }
+            }
+        } catch (IOException unavailable) {
+            // The original catalogue title still lets the user read/export the note.
+        }
+    }
 
     private static final Comparator<Item> ORDER = Comparator
             .comparingInt((Item item) -> item.chapter < 0 ? Integer.MAX_VALUE : item.chapter)
@@ -28,7 +65,7 @@ final class ReaderNotes {
         return name;
     }
 
-    static List<Item> items(Books.Book book, List<String> titles, List<Marks.Entry> entries) {
+    List<Item> items(Books.Book book, List<String> titles, List<Marks.Entry> entries) {
         List<Item> result = new ArrayList<>(entries.size());
         for (Marks.Entry entry : entries) {
             // markIndex uses loadedIndex online and translates the physical
@@ -37,8 +74,14 @@ final class ReaderNotes {
             if (index < 0 || index >= book.count || index >= titles.size()) index = -1;
             String name = index < 0 ? "其他摘录" : label(titles.get(index),
                     index >= book.linearCount ? "附页 " + (index - book.linearCount + 1) : "第 " + (index + 1) + " 章");
+            int section = -1;
+            Outline outline = outlines.get(index);
+            if (outline != null && entry.chapter.equals(outline.address) && entry.matchesDocument(outline.document)) {
+                section = outline.bytes.slot(entry.start);
+                name = label(outline.bytes.label(section, name), name);
+            }
             String kind = entry.bookmark() ? "书签" : entry.note.isEmpty() ? "划线" : "笔记";
-            result.add(new Item(entry, index, name, kind));
+            result.add(new Item(entry, index, section, name, kind, index>=0 && book.fixed(index)));
         }
         result.sort(ORDER);
         return result;
@@ -140,12 +183,13 @@ final class ReaderNotes {
         BufferedWriter writer = new BufferedWriter(new OutputStreamWriter(out, UTF_8));
         text(writer, markdown ? "# " : "", label(book.title, "阅读笔记"), markdown);
         writer.write(kind + " · " + ordered.size() + " 条\n\n");
-        int previous = -2, number = 0;
+        Item previous = null;
+        int number = 0;
         for (Item item : ordered) {
             if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException("已取消导出");
-            if (item.chapter != previous) {
+            if (previous == null || item.chapter != previous.chapter || item.section != previous.section) {
                 text(writer, markdown ? "## " : "", item.title, markdown);
-                previous = item.chapter;
+                previous = item;
             }
             writer.write((markdown ? "### " : "") + (++number) + " · " + item.kind + "\n\n");
             if (!item.entry.quote.isEmpty()) text(writer, markdown ? "> " : "", item.entry.quote, markdown);

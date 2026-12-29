@@ -139,42 +139,69 @@ final class Sync {
         });
     }
     interface Done { void complete(Book downloaded,String status,boolean success); }
-    static void open(Context c,Book book,Done done) {
+    interface Opened {
+        void ready(Book book,String status,CompletableFuture<Void> annotations);
+    }
+    static void open(Context c,Book book,Opened done) {
         synchronized(Sync.class) { cold.remove(book.id); }
         Context app=c.getApplicationContext();
         DavAccount account=DavAccount.get(c);
         // A confirmed offline return has already resolved the cached page. Do
         // not make it wait behind a DAV job or a foreground annotation GET.
-        if(!book.cloud && (!book.kindle || (!account.auto && book.online==null) || account.id.isEmpty()
+        // The reader validates cached online positions in CloudShelf.pending.
+        if(!book.cloud && (!book.kindle || !account.auto || account.id.isEmpty()
+                || !account.library && !account.annotations
                 || ResumeTrail.pendingReturn(c,account,book))) {
-            done.complete(book,"",true);
+            done.ready(book,"",CompletableFuture.completedFuture(null));
             return;
         }
+        CompletableFuture<Void> notes=new CompletableFuture<>();
         AtomicBoolean delivered=new AtomicBoolean();
-        if(!book.cloud) main.postDelayed(()->{
-            if(delivered.compareAndSet(false,true)) done.complete(book,
-                    book.online!=null && account.auto && account.library?"云端响应较慢，先用上次保存的进度":"",true);
-        },1200);
+        boolean needsPosition=account.library && !CloudShelf.journal(app,account.id)
+                .contains("dirty:"+CloudShelf.id(book.id));
+        Runnable fallback=()->{
+            if(delivered.compareAndSet(false,true)) done.ready(book,
+                    book.online!=null && needsPosition?"云端响应较慢，先用上次保存的进度":"",notes);
+        };
+        if(!book.cloud) {
+            if(needsPosition) main.postDelayed(fallback,1200);
+            else fallback.run();
+        }
         IO.execute(()->{
-            if(delivered.get()) return;
             Book copy=book;
             String message="";
+            Dav dav=null;
             try {
                 if(!account.id.equals(DavAccount.get(app).id)) throw new Dav.Problem("同步账号已更改");
-                Dav dav=new Dav(account);
-                CloudShelf shelf=new CloudShelf(app,account,dav);
-                if(book.cloud) {
-                    copy=book.id.startsWith("cloud://") ? shelf.fetchOnline(book) : dav.fetch(new Books(app),book);
-                    CloudShelf.journal(app,account.id).edit().remove("seen:"+CloudShelf.id(book.id)).apply();
+                dav=new Dav(account);
+                if(book.cloud || !delivered.get()) {
+                    CloudShelf shelf=new CloudShelf(app,account,dav);
+                    if(book.cloud) {
+                        copy=book.id.startsWith("cloud://") ? shelf.fetchOnline(book) : dav.fetch(new Books(app),book);
+                        CloudShelf.journal(app,account.id).edit().remove("seen:"+CloudShelf.id(book.id)).apply();
+                    }
+                    shelf.resume(copy,book.cloud);
                 }
-                if(book.cloud || account.auto || copy.online!=null) shelf.resume(copy);
             } catch(Exception e) { message=failure(e); }
             Book ready=copy;
             String status=message;
             main.post(()->{
+                main.removeCallbacks(fallback);
                 if(delivered.compareAndSet(false,true))
-                    done.complete(ready.cloud ? null : ready,status,!ready.cloud);
+                    done.ready(ready.cloud ? null : ready,status,notes);
             });
+            // Keep DAV requests serialized. Changes are observed in-place by
+            // BookActivity even when the user has already turned the page.
+            try {
+                if(!ready.cloud && dav!=null && account.auto && account.annotations) {
+                    JSONObject marks=dav.read("annotations_v1");
+                    if(marks!=null) Marks.merge(app,account.id,marks);
+                }
+                notes.complete(null);
+            } catch(Exception failure) {
+                diagnostic("opening annotations",failure);
+                notes.completeExceptionally(failure);
+            }
         });
     }
     static void now(Context c,Done done) {

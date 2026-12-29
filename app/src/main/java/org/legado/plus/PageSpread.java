@@ -11,6 +11,8 @@ final class PageSpread {
     final boolean rtl;
     final int width,height;
     private final int pixelsX,pixelsY;
+    final float fitScale;
+    float[] hit;
     private final JSONArray hotspots;
 
     PageSpread(JSONObject doc,int requested,int count,int linear,int width,int height) throws IOException {
@@ -31,6 +33,25 @@ final class PageSpread {
         if(image==null || image.optString("file").isEmpty()) throw new IOException("缺少页面图像");
         pixelsX=image.optInt("width");
         pixelsY=image.optInt("height");
+        // The raster contains the white gutters. Narrow pages fill the
+        // viewport height, so fitting their width keeps the top edge at zero.
+        int content=doc.optInt("contentWidth");
+        fitScale=content>0?Math.min(4f,pixelsX/(float)content):1f;
+    }
+
+    // The decoder reports fractions of the (possibly cropped) page. The
+    // displayed bitmap also includes centered white gutters on two sides.
+    void highlight(JSONObject doc,JSONArray coords) throws IOException {
+        int w=doc.optInt("contentWidth"),h=doc.optInt("contentHeight");
+        if(w<=0 || h<=0 || w>pixelsX || h>pixelsY || coords.length()%4!=0)
+            throw new IOException("PDF 页面坐标无效");
+        hit=new float[coords.length()];
+        for(int i=0;i<hit.length;i++) {
+            boolean x=(i&1)==0;
+            int raster=x?pixelsX:pixelsY,content=x?w:h;
+            float point=(raster-content)/2+content*(coords.optInt(i)/1000000f);
+            hit[i]=point*(x?width:height-1)/raster;
+        }
     }
 
     boolean paired() {return first!=last;}

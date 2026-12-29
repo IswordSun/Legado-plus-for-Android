@@ -56,7 +56,7 @@ final class ReaderContents extends BaseAdapter {
     private final Books.Book book;
     private Future<?> scan;
     private OfflineCheck.Status status,pending;
-    private static final int ALL=0,SAVED=1,NEW=2;
+    static final int ALL=0,SAVED=1,NEW=2;
     private int filter,scanId;
     private TextView summary,allTab,savedTab,newTab,download;
     private final Runnable listener=this::taskChanged;
@@ -126,7 +126,7 @@ final class ReaderContents extends BaseAdapter {
         list=new ListView(activity);
         list.setAdapter(this);
         list.setDivider(null);
-        dialog=new Dialog(activity,android.R.style.Theme_Material_Light_Dialog_NoActionBar);
+        dialog=new Dialog(activity,Page.dialogTheme);
         dialog.getWindow().setBackgroundDrawable(activity.fill(Page.WHITE,22));
         dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE |
                 WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN);
@@ -279,14 +279,14 @@ final class ReaderContents extends BaseAdapter {
         if(savedFirst!=null) list.setSelectionFromTop(Math.max(0,visible.indexOf(savedFirst)),savedY);
     }
 
-    void show(boolean onlySaved,Runnable onClose) {
-        if(onlySaved && book.online!=null) {
-            filter=SAVED;
+    void show(int initialFilter,Runnable onClose) {
+        if(initialFilter!=ALL && book.online!=null) {
+            filter=initialFilter;
             styleTabs();
             rebuild();
         }
         dialog.setOnDismissListener(d->{ stop(); onClose.run(); });
-        dialog.show();
+        ReaderDisplay.show(dialog);
         var config=activity.getResources().getConfiguration();
         dialog.getWindow().setLayout(activity.dp(Math.min(560,Math.max(1,config.screenWidthDp-24))),
                 activity.dp(Math.min(680,Math.max(1,config.screenHeightDp-72))));
@@ -338,14 +338,23 @@ final class ReaderContents extends BaseAdapter {
         }
         boolean retry="failed".equals(state) && latest.catalog.equals(book.online.catalog);
         download.setEnabled(!busy && !saved);
-        download.setText(busy?latest.done+" / "+latest.total+" 章":saved?"已下载":retry?"重试下载":"下载新章");
+        download.setText(busy?latest.done+" / "+latest.total+" 章":saved?"已下载":
+                needsLogin()?"登录续传":retry?"重试下载":"下载新章");
         download.setTextColor(saved?Page.GREEN:Page.WHITE);
         download.setBackground(activity.fill(saved?Page.SOFT:Page.GREEN,14));
     }
 
+    private boolean needsLogin() {
+        return latest!=null && "failed".equals(latest.state) && !latest.loginVersion.isEmpty()
+                && latest.catalog.equals(book.online.catalog);
+    }
     private void downloadNew() {
         if(status!=null && !status.currentFor(activity,book)) {
             activity.message("书架或目录已更新，请重新打开");
+            return;
+        }
+        if(needsLogin()) {
+            DownloadPanel.resumeWithLogin(activity,book,latest,true);
             return;
         }
         if(OfflineQueue.get(activity).enqueueUpdates(book)) waitingForDownload=true;

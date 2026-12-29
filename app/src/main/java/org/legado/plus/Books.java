@@ -47,6 +47,8 @@ final class Books {
         }
 
         boolean fixed(int i) { return i >= 0 && fixedPages.get(i); }
+        boolean pdf() { return "pdf".equals(format); }
+        boolean sheets() { return pdf() || "cbz".equals(format); }
         boolean allFixed() { return fixedPages.nextClearBit(0)>=linearCount; }
         final int chapter, percent, count, linearCount;
         // "opened" also orders fresh local imports. Only lastOpened goes to WebDAV.
@@ -93,7 +95,7 @@ final class Books {
             online = prepared!=null ? prepared : format.equals("online") ? new OnlineBook(books,id,row) : null;
             kindle = online!=null || row.optInt("txtIndex") == 2 && id.startsWith("local://");
             rich = online==null && !format.equals("txt");
-            if (rich && (!kindle || !format.matches("epub|mobi|azw3"))) throw new JSONException("无效格式");
+            if (rich && (!kindle || !format.matches(Publication.TYPES))) throw new JSONException("无效格式");
             JSONArray map = row.optJSONArray("spines");
             spines = map == null ? null : new int[count];
             if (map != null) for (int i = 0; i < count; i++) {
@@ -102,6 +104,7 @@ final class Books {
                 spines[i] = n;
             }
             JSONArray fixed = row.optJSONArray("fixed");
+            if (sheets()) fixedPages.set(0,count);
             if (fixed != null) for (int i = 0; i < fixed.length(); i++) {
                 int page = fixed.getInt(i);
                 if (page < 0 || page >= count) throw new JSONException("无效页码");
@@ -218,22 +221,31 @@ final class Books {
         String mime = resolver.getType(uri);
         String ext = "application/epub+zip".equals(mime) ? ".epub" :
                      "application/x-mobipocket-ebook".equals(mime) ? ".mobi" :
-                     "application/vnd.amazon.ebook".equals(mime) ? ".azw3" : ".txt";
+                     "application/vnd.amazon.ebook".equals(mime) ? ".azw3" :
+                     "application/pdf".equals(mime) ? ".pdf" :
+                     "application/vnd.comicbook+zip".equals(mime) || "application/x-cbz".equals(mime) ? ".cbz" :
+                     "text/html".equals(mime) ? ".html" :
+                     "application/vnd.openxmlformats-officedocument.wordprocessingml.document".equals(mime) ? ".docx" :
+                     "application/rtf".equals(mime) || "text/rtf".equals(mime) ? ".rtf" :
+                     "application/x-fictionbook+xml".equals(mime) ? ".fb2" : ".txt";
         return (name == null || name.isEmpty() ? "未命名书籍" : name) + ext;
     }
 
     Book add(Uri uri) throws IOException {
         try (InputStream raw = resolver.openInputStream(uri)) {
             if (raw == null) throw new IOException("无法打开文件");
-            String name = filename(uri);
-            String type = Publication.format(name);
-            String title = name.substring(0, name.lastIndexOf('.')).trim();
-            if (title.isEmpty()) title = "未命名书籍";
-            return type.equals("txt") ? importFile(raw, null, title, "", false)
-                    : importRich(raw, null, title, "", false, type);
+            return addNamed(raw, filename(uri));
         } catch (SecurityException denied) {
             throw new IOException("无法读取，请重新选择文件", denied);
         }
+    }
+
+    Book addNamed(InputStream raw, String name) throws IOException {
+        String type = Publication.format(name);
+        String title = name.replaceFirst(Publication.SUFFIXES + "$", "").trim();
+        if (title.isEmpty()) title = "未命名书籍";
+        return type.equals("txt") ? importFile(raw, null, title, "", false)
+                : importRich(raw, null, title, "", false, type);
     }
 
     // The caller owns the response stream. Never publish unverified cloud bytes.
@@ -316,13 +328,26 @@ final class Books {
         return publications.openSearch(publication(b),b);
     }
 
+    JSONObject pdfHit(Book b,ReaderFind.Hit hit) throws IOException {
+        return publications.pdfHit(publication(b),b,hit,home.getBoolean("crop:"+b.id,false));
+    }
+
+    // Metadata and prose must be from the same cached chapter. A preview or
+    // search may never fall through to the online reader's network fetch.
+    JSONObject cachedPage(Book b,int index) throws IOException {
+        if(b.online==null) return b.rich?page(b,index):null;
+        String text=b.online.read(app,index,false);
+        return text==null?null:b.online.metadata(app,index,text);
+    }
+
     JSONObject page(Book b, int index) throws IOException {
         return page(b,index,800,1200,false);
     }
 
     JSONObject page(Book b, int index, int width, int height, boolean single) throws IOException {
         if(b.online!=null) return b.online.document(app,index);
-        return publications.page(publication(b), b, index, width, height, single);
+        return publications.page(publication(b), b, index, width, height, single,
+                b.sheets() && home.getBoolean("crop:"+b.id,false));
     }
 
     JSONArray navigation(Book b) throws IOException {
@@ -580,6 +605,10 @@ final class Books {
         }
     }
 
+    JSONObject openingPage(Book b,int chapter) throws IOException {
+        return b.rich?Publication.openingPage(publication(b),chapter):cachedPage(b,chapter);
+    }
+
     String read(Book b, int chapter) throws IOException {
         if (b.online!=null) return b.online.read(app,chapter,true);
         if (b.rich) return page(b, chapter).optString("text");
@@ -629,18 +658,23 @@ final class Books {
     int[] locate(Book b, JSONObject anchor) throws IOException { return locate(b,anchor,false); }
 
     int[] locate(Book b, JSONObject anchor, boolean network) throws IOException {
-        if (!b.kindle || anchor == null) return null;
-        String document = anchor.optString("document");
-        if (!document.matches("[0-9a-f]{16}")) return null;
-        int chapter=chapterIndex(b,b.id,anchor.optString("chapter"));
-        if (chapter < 0) return null;
-        Object value = anchor.opt("offset");
-        if (!(value instanceof Integer || value instanceof Long)) return null;
-        long bytes = ((Number)value).longValue();
-        if (bytes < 0 || bytes > 2 * 1024 * 1024) return null;
-        if (b.fixed(chapter) && bytes != 0) return null;
+        int chapter=checkedChapter(b,anchor);
+        if(chapter<0) return null;
         TxtPosition p = b.fixed(chapter) ? null : position(b, chapter, network);
         return locateLoaded(b,chapter,anchor,p);
+    }
+
+    static int checkedChapter(Book b, JSONObject anchor) throws IOException {
+        if (!b.kindle || anchor == null) return -1;
+        String document = anchor.optString("document");
+        if (!document.matches("[0-9a-f]{16}")) return -1;
+        int chapter=chapterIndex(b,b.id,anchor.optString("chapter"));
+        if (chapter < 0) return -1;
+        Object value = anchor.opt("offset");
+        if (!(value instanceof Integer || value instanceof Long)) return -1;
+        long bytes = ((Number)value).longValue();
+        if (bytes < 0 || bytes > 2 * 1024 * 1024 || b.fixed(chapter) && bytes != 0) return -1;
+        return chapter;
     }
 
     static int chapterIndex(Book b,String url,String path) throws IOException {

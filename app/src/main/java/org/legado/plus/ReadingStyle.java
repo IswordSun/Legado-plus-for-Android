@@ -17,7 +17,7 @@ record ReadingStyle(int font,int size,int weight,int line,int paragraph,
     private static final String CURRENT="current";
 
     ReadingStyle {
-        if(font<0 || font>=FONTS.length || size<12 || size>42 || weight<0 || weight>6 ||
+        if(font<0 || size<12 || size>42 || weight<0 || weight>6 ||
                 line<0 || line>24 || paragraph<0 || paragraph>36 || margin<4 || margin>52 ||
                 top<0 || top>60 || bottom<0 || bottom>60)
             throw new IllegalArgumentException("排版参数超出范围");
@@ -25,9 +25,9 @@ record ReadingStyle(int font,int size,int weight,int line,int paragraph,
 
     static ReadingStyle preset(int index,int font) {
         return switch(index) {
-            case 0 -> new ReadingStyle(font,19,0,5,6,22,26,42,true,false);
-            case 1 -> new ReadingStyle(font,16,0,3,3,14,14,14,true,true);
-            case 2 -> new ReadingStyle(font,26,2,7,9,22,26,42,true,false);
+            case 0 -> new ReadingStyle(font,19,0,5,6,22,0,8,true,false);
+            case 1 -> new ReadingStyle(font,16,0,3,3,14,0,14,true,true);
+            case 2 -> new ReadingStyle(font,26,2,7,9,22,0,8,true,false);
             default -> throw new IllegalArgumentException("无效的阅读主题");
         };
     }
@@ -41,7 +41,7 @@ record ReadingStyle(int font,int size,int weight,int line,int paragraph,
         try { sp=c.getSharedPreferences("home",Context.MODE_PRIVATE).getInt("size",0); }
         catch(ClassCastException invalid) { sp=0; }
         if(sp>=16 && sp<=28)
-            return new ReadingStyle(0,sp,0,5+Math.round(.23f*sp),0,22,26,42,false,false);
+            return new ReadingStyle(0,sp,0,5+Math.round(.23f*sp),0,22,0,8,false,false);
         return preset(0,0);
     }
 
@@ -58,15 +58,20 @@ record ReadingStyle(int font,int size,int weight,int line,int paragraph,
             String value=c.getSharedPreferences(STORE,Context.MODE_PRIVATE).getString(key,null);
             if(value==null || value.length()>64) return null;
             String[] parts=value.split(",",-1);
-            if(parts.length!=11 || !"1".equals(parts[0])) return null;
+            if(parts.length!=11 || !("1".equals(parts[0]) || "2".equals(parts[0]) || "3".equals(parts[0]))) return null;
             int[] v=new int[10];
             for(int i=0;i<v.length;i++) v[i]=Integer.parseInt(parts[i+1]);
+            // Preserve the old visible gap. v1 included both bars, v2 only the header.
+            if(v[6]<0 || v[6]>60 || v[7]<0 || v[7]>60) return null;
+            if(!"3".equals(parts[0])) v[6]=Math.max(0,v[6]-HEADER);
+            if("1".equals(parts[0])) v[7]=Math.max(0,v[7]-FOOTER);
+            if(v[0]>=FONTS.length && !LocalFonts.available(c,v[0])) v[0]=0;
             if(v[8]<0 || v[8]>1 || v[9]<0 || v[9]>1) return null;
             return new ReadingStyle(v[0],v[1],v[2],v[3],v[4],v[5],v[6],v[7],v[8]==1,v[9]==1);
         } catch(ClassCastException | IllegalArgumentException bad) { return null; }
     }
     private String encoded() {
-        return "1,"+font+","+size+","+weight+","+line+","+paragraph+","+margin+","+top+","+bottom+
+        return "3,"+font+","+size+","+weight+","+line+","+paragraph+","+margin+","+top+","+bottom+
                 ","+(indent?1:0)+","+(skipBlank?1:0);
     }
     private static boolean write(Context c,String key,ReadingStyle value) {
@@ -78,8 +83,9 @@ record ReadingStyle(int font,int size,int weight,int line,int paragraph,
         return false;
     }
 
-    Typeface face() {
-        Typeface base=switch(font) {
+    Typeface face() { return face(null); }
+    Typeface face(Context c) {
+        Typeface base=font>=FONTS.length && c!=null?LocalFonts.face(c,font):switch(font) {
             case 1 -> Typeface.SANS_SERIF;
             case 2 -> Typeface.SERIF;
             case 3 -> Typeface.MONOSPACE;
@@ -98,9 +104,10 @@ record ReadingStyle(int font,int size,int weight,int line,int paragraph,
         return Math.round(value*em/size);
     }
 
+    static final int HEADER=30, FOOTER=24, HEADING_GAP=5;
     int verticalInset(boolean upper,int height,float density) {
-        int chosen=Math.round((upper?top:bottom)*density);
-        return Math.max(Math.round(32*density),Math.min(chosen,height/5));
+        int bar=Math.round((upper?HEADER:FOOTER)*density);
+        return bar+Math.min(Math.round((upper?top:bottom)*density),height/5);
     }
 
     int inset(Page page,int width) {
@@ -112,7 +119,7 @@ record ReadingStyle(int font,int size,int weight,int line,int paragraph,
     }
 
     void applyTo(TextView body) {
-        body.setTypeface(face());
+        body.setTypeface(face(body.getContext()));
         body.setTextSize(TypedValue.COMPLEX_UNIT_SP,size);
         body.setLineSpacing(Math.round(line*body.getResources().getDisplayMetrics().density),1);
     }

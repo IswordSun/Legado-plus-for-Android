@@ -28,11 +28,12 @@ final class OfflineQueue {
     }
 
     static final class Task {
-        final String id,bookId,title,sourceName,state,error,catalog;
+        final String id,bookId,title,sourceName,state,error,catalog,key,loginVersion;
         final int first,last,done,total,missing,failed;
         final boolean artwork,updates;
         private Task(Entry e) {
             id=e.id; bookId=e.bookId; updates=e.updates; title=e.title; sourceName=e.sourceName; state=e.state; error=e.error;
+            key=e.key; loginVersion=e.loginVersion;
             catalog=e.catalog; first=e.first; last=e.last; total=e.total(); artwork=e.targets!=null;
             done=e.done; missing=e.missing; failed=e.failed;
         }
@@ -51,7 +52,7 @@ final class OfflineQueue {
         String catalog;
         int last,unread;
         int total() { return updates?unread:targets==null?last-first+1:targets.cardinality(); }
-        String sourceName,state="paused",error="";
+        String sourceName,state="paused",error="",loginVersion="";
         int done,missing,failed;
         long checkpoint;
         Run active;
@@ -71,6 +72,7 @@ final class OfflineQueue {
             catalog=row.getString("catalog"); key=row.getString("key");
             first=row.getInt("first"); last=row.getInt("last");
             state=row.getString("state"); error=row.optString("error");
+            if(state.equals("failed")) loginVersion=row.optString("loginVersion");
             done=row.getInt("done"); missing=row.getInt("missing"); failed=row.getInt("failed");
             pivot=row.optInt("pivot",first);
             if(row.optBoolean("artwork")) {
@@ -150,7 +152,8 @@ final class OfflineQueue {
         if(!force && now-e.checkpoint<1000) return;
         e.checkpoint=now;
         try {
-            JSONObject row=new Task(e).json().put("catalog",e.catalog).put("key",e.key);
+            JSONObject row=new Task(e).json().put("catalog",e.catalog).put("key",e.key)
+                    .put("loginVersion",e.loginVersion);
             row.put("pivot",e.pivot);
             if(e.targets!=null) row.put("targets",Base64.getEncoder().encodeToString(e.targets.toByteArray()));
             if(e.active!=null) row.put("state","paused");
@@ -213,7 +216,7 @@ final class OfflineQueue {
     }
     private void schedule(Entry e) {
         e.active=new Run(e,account);
-        e.state="queued"; e.error="";
+        e.state="queued"; e.error=""; e.loginVersion="";
         save(e,true);
         e.active.future=worker.submit(e.active);
     }
@@ -221,6 +224,27 @@ final class OfflineQueue {
         selectAccount();
         Entry e=entries.get(id);
         if(e!=null && e.active==null && !e.state.equals("done")) schedule(e);
+    }
+    record Challenge(SourceSessions.LoginRequired login,String catalog) {}
+    synchronized Challenge challenge(Task task) {
+        selectAccount();
+        Entry e=entries.get(task.id);
+        if(e==null || !e.key.equals(task.key) || !e.state.equals("failed") ||
+                e.loginVersion.isEmpty() || !task.loginVersion.equals(e.loginVersion) ||
+                hidden(e.bookId,account)) return null;
+        Book current=books.local(e.bookId);
+        if(current==null || current.online==null || !task.catalog.equals(e.catalog)) return null;
+        // Older ranges may already have been mapped onto a newer catalogue.
+        // Reject changes during login, not a remapping that preceded it.
+        return new Challenge(new SourceSessions.LoginRequired(account,current.online.sourceUrl,e.loginVersion),
+                current.online.catalog);
+    }
+    synchronized boolean resumeAfterLogin(Task task,SourceSessions.LoginRequired login,String catalog) {
+        Challenge current=challenge(task);
+        if(current==null || !current.catalog.equals(catalog) || !current.login.url.equals(login.url) ||
+                !current.login.owner.equals(login.owner) || !current.login.version.equals(login.version)) return false;
+        schedule(entries.get(task.id));
+        return true;
     }
     private void stop(Entry e,String state) {
         Run run=e.active;
@@ -230,7 +254,7 @@ final class OfflineQueue {
             run.future.cancel(true);
         }
         e.state=state;
-        e.error="";
+        e.error=""; e.loginVersion="";
         save(e,true);
     }
     synchronized void pause(String id) {
@@ -440,8 +464,12 @@ final class OfflineQueue {
             }
             OnlineRequest.background.set(transfer);
             String error="下载中断，请检查书源和存储后重试";
+            String loginVersion="";
             try { download(); error=""; }
-            catch(Online.Problem failed) { error=failed.getMessage(); }
+            catch(Online.Problem failed) {
+                error=failed.getMessage();
+                if(failed instanceof SourceSessions.LoginRequired login) loginVersion=login.version;
+            }
             catch(IOException | RuntimeException failed) { /* Do not persist network or parser details. */ }
             catch(OutOfMemoryError low) {
                 error="可用内存不足，请稍后重试";
@@ -450,6 +478,7 @@ final class OfflineQueue {
                 synchronized(OfflineQueue.this) {
                     if(e.active==this) {
                         e.active=null;
+                        e.loginVersion=loginVersion;
                         e.error=error;
                         e.state=error.isEmpty()?"done":"failed";
                         save(e,true);

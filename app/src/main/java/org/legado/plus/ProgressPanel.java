@@ -13,6 +13,7 @@ import static org.legado.plus.Page.*;
 
 /** Shared confirmation UI for the shelf, book details and WebDAV settings. */
 public final class ProgressPanel extends DialogFragment {
+    interface Reader { void readSelected(String owner,String id,boolean useLocal); }
     private static final ExecutorService IO=Executors.newSingleThreadExecutor();
     private static final String TAG="book-progress";
     private String selected;
@@ -33,7 +34,7 @@ public final class ProgressPanel extends DialogFragment {
         Context app=page.getApplicationContext();
         String owner=getArguments().getString("owner"),id=getArguments().getString("id");
         String local=getArguments().getString("local");
-        boolean reading=page instanceof HomeActivity;
+        boolean reading=page instanceof Reader;
         LinearLayout body=page.column();
         body.setPadding(page.dp(20),page.dp(12),page.dp(20),page.dp(6));
         TextView status=page.label("正在读取进度…",14,SUB,false);
@@ -44,7 +45,7 @@ public final class ProgressPanel extends DialogFragment {
                 .setView(scroll).setNegativeButton("取消",null)
                 .setPositiveButton(reading?"保留并阅读":"保留进度",null);
         if(reading && local!=null) builder.setNeutralButton("先读本机",(d,w)->
-                ((HomeActivity)page).readSelected(owner,local,true));
+                ((Reader)page).readSelected(owner,local,true));
         AlertDialog dialog=builder.create();
         dialog.setOnShowListener(d->{
             Button confirm=dialog.getButton(AlertDialog.BUTTON_POSITIVE);
@@ -70,10 +71,10 @@ public final class ProgressPanel extends DialogFragment {
                             button.setText(source+" · "+option.title+"\n"+option.sample+
                                     (option.hint.isEmpty()?"":"\n"+option.hint));
                             button.setPadding(page.dp(6),page.dp(12),page.dp(8),page.dp(12));
-                            button.setBackground(page.fill(0xfff4f5f3,12));
+                            button.setBackground(page.fill(Page.SOFT,12));
                             button.setEnabled(option.enabled);
                             button.setOnCheckedChangeListener((v,checked)->{
-                                v.setBackground(page.fill(checked?SOFT:0xfff4f5f3,12));
+                                v.setBackground(page.fill(checked?SOFT:Page.SOFT,12));
                                 if(checked) {
                                     selected=option.revision;
                                     confirm.setEnabled(true);
@@ -93,9 +94,9 @@ public final class ProgressPanel extends DialogFragment {
                             Sync.resolve(page,draft,selected,(ignored,message,ok)->{
                                 if(!alive(page,dialog)) return;
                                 dismissAllowingStateLoss();
-                                if(page instanceof HomeActivity home) {
-                                    home.shelfChanged(false);
-                                    if(ok) home.readSelected(owner,draft.url,false);
+                                if(page instanceof Reader reader) {
+                                    if(page instanceof HomeActivity home) home.shelfChanged(false);
+                                    if(ok) reader.readSelected(owner,draft.url,false);
                                     else page.message(message);
                                 } else ((CloudActivity)page).choiceResult(message,ok);
                             });

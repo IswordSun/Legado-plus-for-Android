@@ -9,7 +9,8 @@ import android.text.Layout;
 import android.text.SpannableString;
 import android.text.Spanned;
 import android.text.style.BackgroundColorSpan;
-import android.text.style.UnderlineSpan;
+import android.text.style.CharacterStyle;
+import android.text.TextPaint;
 import android.view.ActionMode;
 import android.view.GestureDetector;
 import android.view.Gravity;
@@ -41,7 +42,9 @@ public final class BookActivity extends Page implements RichPage.Actions {
     private Books.Book book;
     private SharedPreferences prefs;
     private ReaderViewport scroll;
+    private ReaderOpening opening;
     private ReaderMenu menu;
+    private ReaderReviews reviews;
     private ReaderDevicePanel device;
     private final ReaderPageIndex pageIndex=new ReaderPageIndex();
     private int volumeKeys;
@@ -60,6 +63,7 @@ public final class BookActivity extends Page implements RichPage.Actions {
     private JSONArray navigation;
     private ChapterStops stops;
     private ChapterStops.Section section;
+    private String[] sectionHeaders;
     private int[] bodyReturn;
     private int activeStop=-1;
     private static final int LAST_STOP=-1;
@@ -96,13 +100,17 @@ public final class BookActivity extends Page implements RichPage.Actions {
     private boolean ready,completed,jumped,reading,focused;
     private ReadingClock clock;
     private final Runnable sampleTime=this::trackReading;
+    private final Runnable checkpoint=this::checkpointPosition;
+    private boolean checkpointPending;
     private PageSpread spread;
     private boolean singlePage;
+    private SheetPanel sheetPanel;
     private int generation;
     private long pageReadyAt;
     private final Runnable resizePage=()->{
         if(ready && spread!=null && (spread.width!=scroll.getWidth() || spread.height!=scroll.getHeight()))
-            load(chapter,0,null);
+            // A search toolbar resize must not commit the preview as a page turn.
+            load(chapter,0,null,"",false,singlePage,true);
     };
 
     @Override public void onCreate(Bundle state) {
@@ -110,7 +118,7 @@ public final class BookActivity extends Page implements RichPage.Actions {
         books=new Books(this);
         prefs=getSharedPreferences("home",MODE_PRIVATE);
         String id=getIntent().getStringExtra("book");
-        for(Books.Book item: books.list()) if(item.id.equals(id)) book=item;
+        book=id==null?null:books.local(id);
         if(book==null || book.cloud) {finish();return;}
         clock=new ReadingClock(state==null?0:state.getInt("readingMillis"),
                 (day,seconds)->ReadingStats.record(getApplicationContext(),book,day,seconds));
@@ -123,16 +131,30 @@ public final class BookActivity extends Page implements RichPage.Actions {
         }
         singlePage=prefs.getBoolean("single:"+id,false);
         LinearLayout root=root();
-        device=new ReaderDevicePanel(this);
         android.widget.FrameLayout stage=new android.widget.FrameLayout(this);
         add(root,stage,FULL,0,1);
         scroll=new ReaderViewport(this,new ReaderViewport.Actions() {
             public boolean selecting() { return ready && (BookActivity.this.selecting || prose.hasSelection()); }
             public void turn(boolean forward) { turnPage(forward); }
+            public void edge(boolean forward) {
+                if(ready && reading && focused && activeStop>=0 && !menu.visible() &&
+                        !selecting() && !previewingHit()) crossBoundary(forward,true);
+            }
+            public void scrolled() { scheduleCheckpoint(); }
             public void tap(float x,float y) { tapPage(x,y); }
         });
         stage.addView(scroll,FULL,FULL);
-        menu=new ReaderMenu(this,stage,scroll,book.online!=null);
+        menu=new ReaderMenu(this,stage,scroll,book);
+        device=new ReaderDevicePanel(this,root);
+        if(menu.reviews!=null) {
+            scroll.badges=new ParagraphBadges(this,scroll);
+            reviews=new ReaderReviews(this,book.online,menu.reviews,io,scroll.badges);
+            action(menu.reviews,"评论",()->{
+                if(!ready || !reading || page==null || extra()) return;
+                menu.show(false);
+                reviews.open(book.online,page,titles.get(chapter),null);
+            });
+        }
         menu.progress.setOnClickListener(v->{
             if(!ready || !reading || menu.visible() || extra() || selecting || prose.hasSelection() ||
                     spread==null && !scroll.paginated()) return;
@@ -143,19 +165,28 @@ public final class BookActivity extends Page implements RichPage.Actions {
         bookmark=menu.bookmark;
         action(bookmark,"添加书签",this::toggleBookmark);
         notes=menu.notes;
-        action(notes,"书签与笔记",this::showMarks);
+        action(notes,"书签与笔记",()->{menu.show(false);showMarks();});
         download=menu.download;
         action(download,null,this::keepBook);
         restore=menu.restore;
         if(restore!=null) action(restore,"重新检查插图和脚注",this::restoreVisual);
         else showDownloadState();
         tocButton=menu.toc;
-        action(tocButton,"目录",()->showContents(false));
+        action(tocButton,"目录",()->showContents(ReaderContents.ALL));
         findButton=menu.find;
+        if(menu.pages!=null) action(menu.pages,"页面",this::chooseLayout);
         action(findButton,"全书查找",()->showFind(null));
+        action(menu.zoom,"放大",()->{
+            if(!ready || scroll.zoom==null) return;
+            menu.show(false);
+            scroll.zoom.toggle();
+        });
         typography=menu.typography;
         action(typography,"阅读排版",()->{
-            if(ready && reading && spread==null && !rendering.full) themes.open();
+            if(ready && reading && spread==null && !rendering.full) {
+                menu.show(false);
+                themes.open();
+            }
         });
         action(menu.device,"设备",()->{
             if(!ready) return;
@@ -191,8 +222,8 @@ public final class BookActivity extends Page implements RichPage.Actions {
         });
         scroll.setOnScrollChangeListener((v,x,y,oldX,oldY)->{
             if(!scroll.paginated()) {
-                updateBookmark();
                 updateFooter();
+                updateBookmark();
             }
         });
         contents=column();
@@ -200,11 +231,16 @@ public final class BookActivity extends Page implements RichPage.Actions {
         title=label("",24,GREEN,true);
         contents.addView(title);
         titleGap=new android.widget.Space(this);
-        contents.addView(titleGap,1,dp(22));
+        contents.addView(titleGap,1,dp(ReadingStyle.HEADING_GAP));
         prose=label("",style.size(),INK,false);
         prose.setTextIsSelectable(true);
+        // Returning from an IME or dialog can focus this entire selectable
+        // view. Keep the paper visible under the actual selection and spans.
+        prose.setDefaultFocusHighlightEnabled(false);
+        prose.setTextClassifier(android.view.textclassifier.TextClassifier.NO_OP);
         prose.setCustomSelectionActionModeCallback(new Selection());
         images=new ReaderImages(prose);
+        images.watch(scroll);
         style.applyTo(prose);
         contents.addView(prose);
         scroll.addView(contents,FULL,AUTO);
@@ -233,26 +269,55 @@ public final class BookActivity extends Page implements RichPage.Actions {
                 word=saved.word;
             }
             bodyReturn=state.getIntArray("return");
-            int[] trail=state.getIntArray("history");
-            if(trail!=null) for(int i=0;i+1<trail.length;i+=2) history.addLast(new int[]{trail[i],trail[i+1]});
-            completed=state.getBoolean("completed",completed);
+            for(int i=0;i<32;i++) {
+                int[] entry=state.getIntArray("link"+i);
+                if(entry==null) break;
+                history.addLast(entry);
+            }
+        }
+        // Only a retained in-memory search can restore its preview. After process
+        // death there is no return bar, so reopen the last committed position.
+        boolean restorePage=sameCatalog && (!state.getBoolean("searchPreview") || previewingHit());
+        if(restorePage) completed=state.getBoolean("completed",completed);
+        // An interrupted opening has no displayed chapter to restore. Wait for
+        // the login result instead of requesting the last saved chapter first.
+        if(loginAction() instanceof ReadingRetry retry) {
+            if(!retry.matches(this)) {
+                message("书籍或目录已变化，请重新打开");
+                finish();
+                return;
+            }
+            if(retry.opening) {
+                preview=state.getBoolean("preview");
+                return;
+            }
+        }
+        if(state==null) {
+            long start=getIntent().getLongExtra("openingTime",SystemClock.uptimeMillis());
+            opening=new ReaderOpening(this,book,start,false);
+            stage.addView(opening,FULL,FULL);
+            int selected=getIntent().getIntExtra("startChapter",-1);
+            if(selected>=0 && selected!=book.chapter) opening.resume(selected,0);
+            else opening.resume(book.chapter,prefs.getInt("offset:"+id,0));
+            opening.enter(stage);
         }
         scroll.post(()->{
             if(!isDestroyed() && !isFinishing()) {
-                int index=sameCatalog?state.getInt("chapter",book.chapter):book.chapter;
+                int index=restorePage?state.getInt("chapter",book.chapter):book.chapter;
                 int offset=prefs.getInt("offset:"+id,0);
-                if(sameCatalog) offset=state.getInt("offset",offset);
+                if(restorePage) offset=state.getInt("offset",offset);
                 if(book.online!=null) {
                     int selected=state==null?getIntent().getIntExtra("startChapter",-1):-1;
-                    boolean resume=!sameCatalog || !state.containsKey("chapter");
+                    boolean resume=!restorePage || !state.containsKey("chapter");
                     if(resume && selected>=0 && selected<book.count && selected!=book.chapter) {
                         index=selected;
                         offset=0;
                     }
-                    String failure=sameCatalog?state.getString("openingFailure"):null;
-                    preview=sameCatalog && state.getBoolean("preview");
+                    String failure=restorePage?state.getString("openingFailure"):null;
+                    preview=restorePage && state.getBoolean("preview");
                     prepareOnline(index,offset,resume && selected<0,false,failure);
                 } else if(index<0 || index>=book.count || index>=book.linearCount && bodyReturn==null) load(0,0,null);
+                else if(restorePage && state.containsKey("crop")) returnTo(state.getIntArray("crop"));
                 else load(index,offset,null);
             }
         });
@@ -261,14 +326,14 @@ public final class BookActivity extends Page implements RichPage.Actions {
     @Override protected void onSaveInstanceState(Bundle state) {
         if(book!=null && book.online!=null) state.putString("catalog",book.online.catalog);
         if(page!=null) {
+            state.putBoolean("searchPreview",previewingHit());
             state.putInt("chapter",chapter);
             state.putInt("offset",ready && prose.getLayout()!=null?readingOffset():restoredOffset);
             state.putIntArray("return",bodyReturn);
             state.putBoolean("completed",completed);
-            int[] trail=new int[history.size()*2];
+            if(ready && scroll.zoom!=null && scroll.zoom.zoomed()) state.putIntArray("crop",location());
             int i=0;
-            for(int[] ref:history) {trail[i++]=ref[0];trail[i++]=ref[1];}
-            state.putIntArray("history",trail);
+            for(int[] ref:history) state.putIntArray("link"+i++,ref);
         }
         if(page==null && openingFailure!=null) state.putString("openingFailure",openingFailure);
         state.putBoolean("preview",preview);
@@ -276,13 +341,23 @@ public final class BookActivity extends Page implements RichPage.Actions {
         super.onSaveInstanceState(state);
     }
 
+    void resumeRefresh(String address,java.util.function.Consumer<Books.Book> action) {
+        afterPageReady(()->{
+            if(page!=null && page.chapter.equals(address)) action.accept(book);
+            else message("当前章节已变化，请重新刷新");
+        });
+    }
+
     void refreshCatalog() {
+        refreshCatalog(null);
+    }
+    void refreshCatalog(SerialUpdates.Resume retry) {
         if(!ready || book.online==null || page==null) return;
         clearFind();
         savePosition();
         String address=page.chapter;
         int request=++generation;
-        updating=new SerialUpdates(this,io,java.util.Collections.singletonList(book),address,updated->{
+        java.util.function.Consumer<Books.Book> onRead=updated->{
             if(request!=generation) return;
             // All body, mark and image offsets belong to the same URL. Re-index
             // the controls without reloading the page or changing scrollY.
@@ -300,11 +375,13 @@ public final class BookActivity extends Page implements RichPage.Actions {
             activeStop=-1;
             updateFooter();
             updateBookmark();
-            if(reading) showContents(false);
-        });
+            if(reading) showContents(ReaderContents.ALL);
+        };
+        updating=retry==null?new SerialUpdates(this,io,java.util.Collections.singletonList(book),address,onRead)
+                :retry.start(this,io,onRead);
     }
 
-    private void showContents(boolean savedOnly) {
+    private void showContents(int filter) {
         if(directory!=null || titles==null || !ready && failedIndex<0) return;
         menu.show(false);
         directory=new ReaderContents(this,book,titles,depths,navigation,page==null?failedIndex:chapter,
@@ -316,12 +393,16 @@ public final class BookActivity extends Page implements RichPage.Actions {
             int offset=page==null && index==openingIndex?openingOffset:0;
             load(index,offset,null,fragment,false);
         });
-        directory.show(savedOnly,()->directory=null);
+        directory.show(filter,()->directory=null);
     }
 
     // Load the table independently. A failed body must not take the table
     // down with it, and choosing a saved chapter never needs another DAV call.
     private void prepareOnline(int index,int offset,boolean resume,boolean repair,String failure) {
+        prepareOnline(index,offset,resume,repair,failure,null);
+    }
+
+    private void prepareOnline(int index,int offset,boolean resume,boolean repair,String failure,Runnable afterCatalog) {
         int request=++generation;
         waiting();
         io.execute(()->{
@@ -339,8 +420,10 @@ public final class BookActivity extends Page implements RichPage.Actions {
                     pending=remote;
                     openingIndex=remote!=null?remote.chapter:index>=0 && index<toc.size()?index:0;
                     openingOffset=remote==null && openingIndex==index?offset:0;
-                    if(failure!=null) {
-                        showFailure(openingIndex,failure,()->load(openingIndex,openingOffset,null));
+                    if(remote!=null && opening!=null) opening.remotePosition();
+                    if(afterCatalog!=null) afterCatalog.run();
+                    else if(failure!=null) {
+                        showFailure(openingIndex,failure,r->r.load(r.openingIndex,r.openingOffset,null),null);
                     } else load(openingIndex,openingOffset,null);
                 });
             } catch(IOException | RuntimeException e) {
@@ -348,7 +431,8 @@ public final class BookActivity extends Page implements RichPage.Actions {
                         e instanceof Online.Problem?e.getMessage():"未能恢复目录，请检查网络后重试";
                 runOnUiThread(()->{
                     if(request!=generation || isDestroyed() || isFinishing()) return;
-                    showFailure(index,reason,()->prepareOnline(index,offset,resume,true,null));
+                    showFailure(index,reason,r->r.prepareOnline(index,offset,resume,true,null),
+                            e instanceof SourceSessions.LoginRequired login?login:null);
                 });
             }
         });
@@ -372,7 +456,50 @@ public final class BookActivity extends Page implements RichPage.Actions {
         title.setVisibility(View.VISIBLE);
     }
 
-    private void showFailure(int index,String reason,Runnable retry) {
+    // Retry implementations carry only immutable arguments, never the old reader.
+    private interface Retry { void run(BookActivity reader); }
+    private record ReadingRetry(String id,String catalog,int index,String reason,Retry retry,
+                                boolean opening,boolean repair,boolean remote) implements Page.LoginAction {
+        boolean matches(BookActivity r) {
+            return r.book!=null && r.book.online!=null && id.equals(r.book.id) &&
+                    catalog.equals(r.book.online.catalog);
+        }
+        public void resume(Page host,SourceSessions.LoginRequired login,boolean ok) {
+            if(!(host instanceof BookActivity r) || !matches(r)) return;
+            Runnable next=()->{
+                if(ok) r.retryChapter(login,retry);
+                else r.showFailure(index,reason,retry,login);
+            };
+            if(!opening) r.afterPageReady(next);
+            else if(repair) next.run();
+            else r.prepareOnline(index,0,remote,false,null,next);
+        }
+    }
+    private void retryChapter(SourceSessions.LoginRequired login,Retry retry) {
+        Books.Book latest=books.local(book.id);
+        if(latest==null || latest.online==null || !latest.online.catalog.equals(book.online.catalog)
+                || !login.url.equals(latest.online.sourceUrl) || !login.current(this)) {
+            message("书籍、目录或账号已变化，请重新打开");
+            finish();
+            return;
+        }
+        retry.run(this);
+    }
+    private Runnable afterRestore;
+    private void afterPageReady(Runnable action) {
+        if(ready) action.run();
+        else afterRestore=action;
+    }
+    void restoreDownloads(String selected,boolean fromContents) {
+        if(book!=null && book.online!=null && book.id.equals(selected))
+            afterPageReady(fromContents?()->showContents(ReaderContents.NEW):this::keepBook);
+    }
+
+    private void finishOpening() {
+        if(opening!=null) { opening.close(); opening=null; }
+    }
+    private void showFailure(int index,String reason,Retry retry,SourceSessions.LoginRequired login) {
+        finishOpening();
         failedIndex=index;
         if(page==null) {
             scroll.setVisibility(View.GONE);
@@ -387,7 +514,12 @@ public final class BookActivity extends Page implements RichPage.Actions {
                     preview=true;
                     pending=null;
                     load(index,0,null);
-                }:retry,catalog?null:()->showContents(true));
+                }:()->{
+                    if(login==null) retry.run(this);
+                    else retryChapter(login,retry);
+                },catalog?null:()->showContents(ReaderContents.SAVED),login,
+                login==null?null:new ReadingRetry(book.id,book.online.catalog,index,reason,retry,
+                        page==null,catalog,pending!=null));
     }
 
     private TextView footer(String s) {
@@ -410,6 +542,15 @@ public final class BookActivity extends Page implements RichPage.Actions {
         float localY=y+scroll.getScrollY()-scroll.getPaddingTop()-prose.getTop();
         if(y>=scroll.getPaddingTop() && y<scroll.getHeight()-scroll.getPaddingBottom()
                 && scroll.insidePage(y) && RichPage.activate(prose,x-prose.getLeft(),localY)) return;
+        if(reading && scroll.insidePage(y) && y>=scroll.getPaddingTop() &&
+                y<scroll.getHeight()-scroll.getPaddingBottom() && pickMark(x-prose.getLeft(),localY)) return;
+        if(reviews!=null && reading && !extra()) {
+            JSONObject mark=scroll.badges.hit(x,y);
+            if(mark!=null) {
+                reviews.open(book.online,page,titles.get(chapter),mark);
+                return;
+            }
+        }
         float fraction=x/Math.max(1,scroll.getWidth());
         if(scroll.paginated() && (fraction<.30f || fraction>.70f))
             turnPage(fraction>.70f || device.leftNext());
@@ -458,22 +599,23 @@ public final class BookActivity extends Page implements RichPage.Actions {
         if(spread!=null) {swipe(forward);return;}
         if(!scroll.paginated()) return;
         if(scroll.move(forward,device.animate())) {
-            jumped=true;
-            completed=false;
-            restoredY=scroll.getScrollY();
-            restoredOffset=currentOffset();
-            updateFooter();
-            updateBookmark();
+            pageMoved();
+            scheduleCheckpoint();
             return;
         }
+        crossBoundary(forward,false);
+    }
+
+    private void crossBoundary(boolean forward,boolean scrolling) {
         if(forward) {
             if(rendering.slice.next>=0) load(chapter,rendering.slice.next,null);
             else if(extra()) returnToBody();
             else if(rendering.sectionEnd>=0) load(chapter,rendering.sectionEnd,null);
             else if(chapter+1<book.linearCount) load(chapter+1,0,null);
-            else new AlertDialog.Builder(this).setTitle("已经是最后一页")
+            else if(scrolling) message("已经是最后一章");
+            else ReaderDisplay.show(new AlertDialog.Builder(this).setTitle("已经是最后一页")
                     .setPositiveButton("标为读完",(d,i)->{ completed=true; jumped=true; finish(); })
-                    .setNegativeButton("继续阅读",null).show();
+                    .setNegativeButton("继续阅读",null).create());
         } else {
             if(rendering.slice.previous>=0) loadTail(chapter,rendering.slice.previous);
             else if(rendering.sectionStart>0) loadTail(chapter,rendering.sectionStart-1);
@@ -488,14 +630,9 @@ public final class BookActivity extends Page implements RichPage.Actions {
 
     private void updateProgress(int slot) {
         String label=extra()?"附页":(section.first+slot)+" / "+section.total+" 章";
-        if(scroll.paginated() && !rendering.full) {
-            ReaderSlice slice=rendering.slice;
-            if(slice.previous<0 && slice.next<0)
-                label+="  ·  "+scroll.number()+" / "+scroll.total()+" 页";
-            else {
-                int seen=slice.rawEnd(scroll.end());
-                label+="  ·  "+Math.min(100,100L*seen/Math.max(1,page.body.length()))+"%";
-            }
+        if(scroll.paginated() && !rendering.full && (extra() || !device.whole()) && reading) {
+            label+="  ·  "+pageIndex.local(this,books,book,titles,navigation,images,style,device.simplified(),
+                    scroll,chapter,rendering,page,data,section,slot,this::updateFooter);
         }
         displayProgress(label);
     }
@@ -505,8 +642,8 @@ public final class BookActivity extends Page implements RichPage.Actions {
         menu.progress.setClickable(canSwitch);
         if(canSwitch && device.whole() && reading) {
             label=pageIndex.show(this,books,book,titles,navigation,images,style,device.simplified(),
-                    scroll,chapter,rendering,spread,this::updateFooter);
-        } else if(!canSwitch) pageIndex.pause();
+                    scroll,chapter,rendering,spread,page,data,section,this::updateFooter);
+        } else if(!scroll.paginated() || rendering.full) pageIndex.pause();
         if(!label.contentEquals(menu.progress.getText())) menu.progress.setText(label);
     }
 
@@ -522,13 +659,14 @@ public final class BookActivity extends Page implements RichPage.Actions {
             previous.setAlpha(back?1:.35f);
             next.setText(extra()?"返回正文":spread.last+1<book.linearCount?"下一页":"读完");
             count.setText(extra()?"附页":spread.label(book.linearCount));
-            action(count,count.getText()+"，切换单页或自动跨页",this::chooseLayout);
+            action(count,count.getText()+(book.sheets()?"，跳转页码":"，切换单页或自动跨页"),this::chooseLayout);
             return;
         }
         int slot=section.slot(readingOffset());
         updateProgress(slot);
         if(slot==activeStop) return;
         activeStop=slot;
+        if(sectionHeaders!=null) menu.chapter.setText(sectionHeaders[slot]);
         boolean more=earlierSlice() || !extra() && (slot>0 || chapter>0);
         previous.setEnabled(more);
         previous.setAlpha(more?1:.35f);
@@ -567,23 +705,37 @@ public final class BookActivity extends Page implements RichPage.Actions {
 
     private void returnToBody() {
         if(bodyReturn==null) finish();
-        else load(bodyReturn[0],bodyReturn[1],null);
+        else returnTo(bodyReturn);
+    }
+
+    private int[] location() {
+        return scroll.zoom==null?new int[]{chapter,readingOffset()}:scroll.zoom.location(chapter,0);
+    }
+
+    private void returnTo(int[] point) {
+        load(point[0],point[1],null,"",false,singlePage,false,null,null,false,point);
     }
 
     private void chooseLayout() {
         if(!ready || spread==null) return;
         PageSpread frame=spread;
-        if(frame.paired()) {
-            new AlertDialog.Builder(this).setTitle("切换为单页阅读")
+        if(book.sheets()) {
+            menu.show(false);
+            if(sheetPanel==null) sheetPanel=new SheetPanel(this,prefs);
+            sheetPanel.show(book,chapter,target->{
+                if(ready && spread==frame) setLayout(target,false);
+            });
+        } else if(frame.paired()) {
+            ReaderDisplay.show(new AlertDialog.Builder(this).setTitle("切换为单页阅读")
                 .setItems(new String[]{"左页 · 第 "+(frame.left+1)+" 页","右页 · 第 "+(frame.right+1)+" 页"},
                     (d,i)->{if(spread==frame) setLayout(i==0?frame.left:frame.right,true);})
-                .setNegativeButton("保留跨页",null).show();
+                .setNegativeButton("保留跨页",null).create());
         } else {
-            new AlertDialog.Builder(this).setTitle("页面显示")
+            ReaderDisplay.show(new AlertDialog.Builder(this).setTitle("页面显示")
                 .setSingleChoiceItems(new String[]{"自动跨页","单页阅读"},singlePage?1:0,(d,i)->{
                     d.dismiss();
                     if(spread==frame && (i==1)!=singlePage) setLayout(chapter,i==1);
-                }).setNegativeButton("取消",null).show();
+                }).setNegativeButton("取消",null).create());
         }
     }
 
@@ -605,6 +757,16 @@ public final class BookActivity extends Page implements RichPage.Actions {
         jumped=true;
     }
 
+    private void zoomChanged() {
+        PageZoom zoom=scroll.zoom;
+        menu.zoomed(zoom.zoomed());
+        scroll.invalidate();
+        if(zoom.zoomed() && !zoom.requested) {
+            zoom.requested=true;
+            images.detail(books,book,chapter,spread,singlePage,zoom);
+        }
+    }
+
     private void fixedGestures() {
         GestureDetector detector=new GestureDetector(this,new GestureDetector.SimpleOnGestureListener() {
             private boolean current(MotionEvent e) {
@@ -612,27 +774,36 @@ public final class BookActivity extends Page implements RichPage.Actions {
                         && e.getDownTime()>=pageReadyAt;
             }
             @Override public boolean onDown(MotionEvent e) {return true;}
-            @Override public boolean onDoubleTap(MotionEvent e) {
-                if(current(e)) setLayout(spread.pageAt(e.getX()),!singlePage);
+            @Override public boolean onScroll(MotionEvent start,MotionEvent end,float dx,float dy) {
+                if(!current(start) || !scroll.zoom.zoomed() || menu.visible()) return false;
+                scroll.zoom.drag(-dx,-dy);
+                return true;
+            }
+            @Override public boolean onDoubleTapEvent(MotionEvent e) {
+                if(current(e) && e.getActionMasked()==MotionEvent.ACTION_UP) {
+                    if(scroll.zoom.zoomed() || book.sheets()) scroll.zoom.toggle();
+                    else setLayout(spread.pageAt(e.getX()),!singlePage);
+                }
                 return true;
             }
             @Override public boolean onSingleTapConfirmed(MotionEvent e) {
                 if(!current(e)) return false;
                 if(menu.visible()) {menu.show(false);return true;}
-                JSONObject target=spread.hit(e.getX(),e.getY());
+                float x=scroll.zoom.pageX(e.getX()),y=scroll.zoom.pageY(e.getY());
+                JSONObject target=spread.hit(x,y);
                 if(target!=null) {
                     int physical=target.optInt("spine",-1);
                     if(physical>=0) {
-                        focusPage(spread.pageAt(e.getX()));
+                        focusPage(spread.pageAt(x));
                         link(physical,target.optString("fragment",""));
                     }
-                } else if(e.getX()<spread.width*.24 || e.getX()>spread.width*.76) {
+                } else if(scroll.zoom.canTurn() && (e.getX()<spread.width*.24 || e.getX()>spread.width*.76)) {
                     swipe((e.getX()>spread.width/2f)!=spread.rtl);
                 } else menu.show(true);
                 return true;
             }
             @Override public boolean onFling(MotionEvent start,MotionEvent end,float vx,float vy) {
-                if(!current(start)) return false;
+                if(!current(start) || !scroll.zoom.canTurn()) return false;
                 float dx=end.getX()-start.getX(),dy=end.getY()-start.getY();
                 if(Math.abs(dx)>Math.max(dp(32),Math.abs(dy)*1.25f)) swipe((dx<0)!=spread.rtl);
                 return true;
@@ -640,7 +811,7 @@ public final class BookActivity extends Page implements RichPage.Actions {
         });
         detector.setIsLongpressEnabled(false);
         prose.setOnTouchListener((v,e)->{
-            detector.onTouchEvent(e);
+            if(ready && scroll.zoom!=null && e.getDownTime()>=pageReadyAt) scroll.zoom.touch(e,detector);
             return true;
         });
     }
@@ -676,7 +847,7 @@ public final class BookActivity extends Page implements RichPage.Actions {
         download.setContentDescription(book.temporary?"下载到本机":"已下载");
     }
 
-    private void keepBook() {
+    void keepBook() {
         if(book.online!=null) {
             if(ready) {
                 downloads=DownloadPanel.open(this,book,chapter);
@@ -718,7 +889,7 @@ public final class BookActivity extends Page implements RichPage.Actions {
             }
         };
         box.addView(body,FULL,AUTO);
-        new AlertDialog.Builder(this).setTitle("注释").setView(box).setPositiveButton("关闭",null).show();
+        ReaderDisplay.show(new AlertDialog.Builder(this).setTitle("注释").setView(box).setPositiveButton("关闭",null).create());
     }
 
     @Override public void link(int spine,String fragment) {
@@ -730,8 +901,7 @@ public final class BookActivity extends Page implements RichPage.Actions {
         else if(ready && find!=null && find.origin!=null) showFind(null);
         else if(ready && extra()) returnToBody();
         else if(ready && !history.isEmpty()) {
-            int[] ref=history.pop();
-            load(ref[0],ref[1],null);
+            returnTo(history.pop());
         } else finish();
     }
 
@@ -763,7 +933,15 @@ public final class BookActivity extends Page implements RichPage.Actions {
                     new FindJump(find,-1,null,start));
         });
         leave.setTextSize(22);
-        action(leave,"结束查找",()->{if(ready) clearFind();});
+        action(leave,"结束查找",()->{
+            if(!ready || !previewingHit()) return;
+            // Rotation may have rebuilt this page without a jump. Confirm it
+            // before removing the search bar triggers a new pagination pass.
+            find.origin=null;
+            jumped=true;
+            savePosition();
+            clearFind();
+        });
         for(TextView v:new TextView[]{older,results,newer,back}) {
             v.setAutoSizeTextTypeUniformWithConfiguration(10,15,1,android.util.TypedValue.COMPLEX_UNIT_SP);
             add(bar,v,0,dp(50),v==results?1.55f:v==back?1.3f:1);
@@ -789,16 +967,31 @@ public final class BookActivity extends Page implements RichPage.Actions {
     private void refreshFind() {
         if(panel!=null) panel.refresh();
     }
-    private void startFind(String text) {
-        find.start(text,this::refreshFind);
+    private ReaderFind.Section currentSection() {
+        int slot=section.slot(readingOffset());
+        int start=slot==0?0:section.points[slot],end=section.next(slot);
+        return new ReaderFind.Section(chapter,section.first+slot,start,
+                end<0?page.body.length():end,page.document);
+    }
+    private void startFind(String text,boolean chapterOnly) {
+        if(book.pdf() && scroll.zoom!=null) scroll.zoom.clearHit();
+        ReaderFind.Section scope=chapterOnly?currentSection():null;
+        if(text.isEmpty()) {
+            find.reset(scope);
+            refreshFind();
+        } else find.start(text,scope,page,data,this::refreshFind);
         if(find.origin!=null) {updateFindBar();displayMarks(readMarks());}
     }
     private void showFind(String query) {
         if(!ready || extra() || panel!=null || !reading || isFinishing() || isDestroyed()) return;
-        if(find==null || !find.belongs(this,book)) find=new ReaderFind(this,book,titles);
-        panel=new ReaderFindPanel(this,find,titles,find.selected,new ReaderFindPanel.Actions() {
-            @Override public void start(String text) {startFind(text);}
-            @Override public void resume() {find.resume(BookActivity.this::refreshFind);}
+        menu.show(false);
+        if(find==null || !find.belongs(this,book)) find=new ReaderFind(this,book,titles,stops);
+        boolean hasText=spread==null && !page.body.isEmpty();
+        if(find.section!=null && (!hasText || !find.section.equals(currentSection())))
+            find.reset(hasText?currentSection():null);
+        panel=new ReaderFindPanel(this,find,titles,find.selected,hasText,new ReaderFindPanel.Actions() {
+            @Override public void start(String text,boolean chapterOnly) {startFind(text,chapterOnly);}
+            @Override public void resume() {find.resume(page,data,BookActivity.this::refreshFind);}
             @Override public void stop() {find.stop();refreshFind();}
             @Override public void choose(int i) {chooseHit(i);}
             @Override public void close() {panel=null;find.stop();}
@@ -806,10 +999,10 @@ public final class BookActivity extends Page implements RichPage.Actions {
         panel.show();
         if(query!=null) {
             panel.input(query);
-            startFind(query);
+            startFind(query,false);
         } else {
             if(draft!=null) panel.input(draft);
-            if(find.pausedForHit || resumeScan) find.resume(this::refreshFind);
+            if(find.pausedForHit || resumeScan) find.resume(page,data,this::refreshFind);
         }
         draft=null;
         resumeScan=find.pausedForHit=false;
@@ -821,13 +1014,17 @@ public final class BookActivity extends Page implements RichPage.Actions {
         find.pausedForHit|=find.running;
         find.stop();
         ReaderFind.Hit hit=find.hits.get(i);
+        if(find.origin==null) savePosition();
         var origin=find.origin==null?
                 new ReaderFind.Origin(chapter,readingOffset(),page.document,completed):find.origin;
-        load(hit.chapter(),hit.start(),null,"",false,singlePage,false,new FindJump(find,i,hit,origin));
+        load(hit.chapter(),book.pdf()?0:hit.start(),null,"",false,singlePage,false,new FindJump(find,i,hit,origin));
     }
+
+    private boolean previewingHit() { return find!=null && find.origin!=null; }
 
     private void clearFind() {
         if(find==null) return;
+        if(book.pdf() && scroll.zoom!=null) scroll.zoom.clearHit();
         find.stop();
         if(panel!=null) {panel.dismiss();panel=null;}
         boolean highlight=find.selected>=0;
@@ -852,7 +1049,7 @@ public final class BookActivity extends Page implements RichPage.Actions {
             String query=find.query;
             var origin=find.origin;
             clearFind();
-            find=new ReaderFind(this,book,titles);
+            find=new ReaderFind(this,book,titles,stops);
             find.origin=origin;
             updateFindBar();
             draft=query;
@@ -907,20 +1104,31 @@ public final class BookActivity extends Page implements RichPage.Actions {
 
     private void load(int index,int position,Marks.Entry target,String fragment,boolean follow,boolean single,
                       boolean refresh,FindJump jump,ReadingStyle changed,boolean tail) {
+        load(index,position,target,fragment,follow,single,refresh,jump,changed,tail,null);
+    }
+
+    private void load(int index,int position,Marks.Entry target,String fragment,boolean follow,boolean single,
+                      boolean refresh,FindJump jump,ReadingStyle changed,boolean tail,int[] returningTo) {
         if(index<0 || titles!=null && index>=titles.size()) {message("章节不存在");return;}
+        if(checkpointPending) checkpointPosition();
         int request=++generation;
         if(recovery!=null) waiting();
         CloudShelf.OnlinePosition remote=page==null && pending!=null && pending.chapter==index?pending:null;
-        Runnable retry=()->load(index,position,target,fragment,follow,single,refresh,null,changed,tail);
+        Retry retry=r->r.load(index,position,target,fragment,follow,single,refresh,null,changed,tail);
         scroll.removeCallbacks(resizePage);
         boolean fixed=book.fixed(index);
+        // A PDF hit is a temporary overlay. Its UTF-16 range must never be
+        // interpreted as a reading position inside the fixed-page placeholder.
+        ReaderFind.Hit pdfHit=book.pdf()?(jump!=null?jump.hit:
+                (page==null || refresh) && previewingHit() && find.selected>=0?
+                        find.hits.get(find.selected):null):null;
         boolean reflow=changed!=null;
         boolean simplify=device.simplified(),paging=device.pages();
         ReadingStyle layoutStyle=reflow?changed:style;
         boolean reuse=jump==null && !fixed && (!refresh || reflow) && page!=null && chapter==index;
         boolean openingExtra=index>=book.linearCount;
         if(openingExtra && page!=null && !extra()) savePosition();
-        int[] origin=page!=null && !extra() && (follow || openingExtra)?new int[]{chapter,readingOffset()}:null;
+        int[] origin=page!=null && !extra() && (follow || openingExtra)?location():null;
         int width=scroll.getWidth(),height=scroll.getHeight();
         int inset=layoutStyle.inset(this,width);
         float size=layoutStyle.em(this);
@@ -928,6 +1136,7 @@ public final class BookActivity extends Page implements RichPage.Actions {
         ready=false;
         trackReading();
         count.setText("读取中");
+        ReaderOpening first=opening;
         io.execute(()->{
             try {
                 List<String> toc=titles==null?books.chapters(book):titles;
@@ -935,18 +1144,25 @@ public final class BookActivity extends Page implements RichPage.Actions {
                 int[] levels=titles==null && book.rich && (nav==null || nav.length()==0)?books.depths(book):depths;
                 String name=toc.get(index);
                 if(jump!=null) jump.scan.verify();
-                JSONObject doc=jump!=null && book.online!=null?ReaderFind.cached(this,book,index):
+                JSONObject doc=jump!=null && book.online!=null?books.cachedPage(book,index):
                         reuse?data:fixed?books.page(book,index,width,height,single):
                         (book.rich || book.online!=null)?books.page(book,index):new JSONObject();
                 if(doc==null) throw new IOException("没有缓存正文");
                 PageSpread frame=fixed?new PageSpread(doc,index,book.count,book.linearCount,width,height):null;
                 String raw=reuse?page.raw:(book.rich || book.online!=null)?doc.getString("text"):books.read(book,index);
                 TxtPosition p=reuse?page:new TxtPosition(book.id,book.address(index),name,raw,book.rich,fixed);
-                if(jump!=null && (jump.hit!=null?!ReaderFind.valid(jump.hit,p,doc):
+                if(pdfHit!=null) {
+                    JSONObject layer=books.pdfHit(book,pdfHit);
+                    TxtPosition projection=new TxtPosition(book.id,index,name,layer.getString("text"),true);
+                    if(pdfHit.chapter()!=index || !ReaderFind.valid(pdfHit,projection,layer))
+                        throw new IOException("PDF 文字已变化");
+                    frame.highlight(doc,layer.getJSONArray("rects"));
+                } else if(jump!=null && (jump.hit!=null?!ReaderFind.valid(jump.hit,p,doc):
                         !jump.origin.document().equals(p.document) || p.bytes(position)<0))
                     throw new IOException("正文已变化");
                 ChapterStops outline=stops==null?new ChapterStops(book.linearCount,nav,book::logical):stops;
                 ChapterStops.Section part=reuse?section:outline.resolve(index,p,doc);
+                if(!reuse) readerNotes.remember(index,p,part);
                 int[] located=remote==null?null:Books.locateLoaded(book,index,remote.anchor,p);
                 String trail=remote==null?null:ResumeTrail.capture(BookActivity.this,remote.account,
                         books,book,remote.anchor,located);
@@ -958,14 +1174,27 @@ public final class BookActivity extends Page implements RichPage.Actions {
                             target==null?"没有找到链接位置":"正文已变化，无法准确定位");
                     return;
                 }
+                if(first!=null && !fixed) {
+                    boolean known=!outline.shared(index) || outline.complete(index,part);
+                    var previewPage=new ProgressPreview.Page(p,part,known,ReaderSlice.exclusions(p,doc));
+                    String text=first.convert(previewPage.opening(at));
+                    runOnUiThread(()->{
+                        if(opening==first && request==generation && !isDestroyed() && !isFinishing())
+                            first.showText(text);
+                    });
+                }
                 OnlineArt.Image[] paths=book.online==null?new OnlineArt.Image[0]:OnlineArt.resolve(this,book.online,doc,false);
                 RichPage view=new RichPage(p,doc,at,name,width,height,inset,size,images,this,part,paths,layoutStyle);
-                String heading=view.heading,caption=name;
-                if(simplify && !view.full) {
-                    heading=Lexicon.readerText(this,heading);
-                    caption=Lexicon.readerText(this,name);
+                boolean convert=simplify && !view.full;
+                String displayTitle=convert?Lexicon.readerText(this,view.heading):view.heading;
+                String headerTitle=convert?Lexicon.readerText(this,name):name;
+                // Prepare captions on the loader thread. Reflow or scrolling can
+                // move the viewport into a different TOC entry in the same file.
+                String[] headers=part.labels==null || fixed?null:new String[part.points.length];
+                if(headers!=null) for(int i=0;i<headers.length;i++) {
+                    String label=part.label(i,name);
+                    headers[i]=convert?Lexicon.readerText(this,label):label;
                 }
-                String displayTitle=heading,headerTitle=caption;
                 CharSequence display=view.displayedText(this,simplify);
                 List<Marks.Entry> saved=readMarks();
                 runOnUiThread(()->{
@@ -987,9 +1216,11 @@ public final class BookActivity extends Page implements RichPage.Actions {
                     if(jump!=null) {
                         if(jump.hit==null) {
                             completed=jump.origin.completed();
+                            jumped=false;
                             find.origin=null;
                         } else find.origin=jump.origin;
                         find.selected=jump.index;
+                        if(jump.hit!=null) find.viewport=null;
                     } else if(page!=null && find!=null && find.origin!=null && !refresh) {
                         clearFind();
                     }
@@ -1014,10 +1245,14 @@ public final class BookActivity extends Page implements RichPage.Actions {
                         if(remote==null && index!=book.chapter && !preview) { jumped=true; completed=false; }
                     }
                     spread=frame;
+                    scroll.zoom=fixed?new PageZoom(this,frame,this::zoomChanged):null;
+                    menu.zoom.setVisibility(fixed?View.VISIBLE:View.GONE);
+                    menu.zoomed(false);
                     page=p;
                     data=doc;
                     stops=outline;
                     section=part;
+                    sectionHeaders=headers;
                     if(!reflow) images.cancelDownload();
                     if(restore!=null) {
                         restore.setEnabled(true);
@@ -1027,13 +1262,15 @@ public final class BookActivity extends Page implements RichPage.Actions {
                     rendering=view;
                     displayContent=display;
                     scroll.configure(paging || view.full,fixed);
-                    menu.content(headerTitle,view.full || fixed,simplify);
+                    menu.content(headers==null?headerTitle:headers[part.slot(at)],view.full || fixed,simplify);
                     menu.navigation.setVisibility(fixed || openingExtra || !paging && !view.full?View.VISIBLE:View.GONE);
                     titles=toc;
                     depths=levels;
                     navigation=nav;
                     chapter=index;
-                    findButton.setVisibility(extra()?View.GONE:View.VISIBLE);
+                    if(scroll.badges!=null) scroll.badges.bind(p,
+                            fixed || view.full || extra()?null:view.slice,prose);
+                    findButton.setVisibility(extra() || book.sheets() && !book.pdf()?View.GONE:View.VISIBLE);
                     updateFindBar();
                     title.setText(displayTitle);
                     title.setVisibility(view.heading.isEmpty()?View.GONE:View.VISIBLE);
@@ -1062,18 +1299,30 @@ public final class BookActivity extends Page implements RichPage.Actions {
                             int line=layout.getLineForOffset(local);
                             if(!fixed && (paging || view.full)) paginate(at,tail);
                             else {
-                                scroll.scrollTo(0,local==0?0:prose.getTop()+layout.getLineTop(line));
+                                int y=local==0?0:prose.getTop()+layout.getLineTop(line);
+                                scroll.scrollTo(0,tail && !fixed?contents.getHeight():y);
                                 restoredY=scroll.getScrollY();
-                                restoredOffset=Math.min(at,page.body.length());
+                                restoredOffset=tail && !fixed?currentOffset():Math.min(at,page.body.length());
                             }
                             ready=true;
+                            finishOpening();
                             if(book.online!=null) pageIndex.retryMissing();
                             pageReadyAt=SystemClock.uptimeMillis();
+                            if(scroll.zoom!=null) {
+                                if(book.sheets() && prefs.getBoolean("fit:"+book.id,false))
+                                    scroll.zoom.fitWidth(frame.fitScale);
+                                scroll.zoom.restore(returningTo);
+                            }
                             trackReading();
                             activeStop=-1;
                             updateFooter();
                             updateBookmark();
                             refreshPendingMarks();
+                            if(book.online==null && jumped && reading && !refresh && jump==null && !previewingHit()) {
+                                // A local chapter/window turn can finish before onPause.
+                                // Keep the displayed anchor if Android stops the process.
+                                savePosition();
+                            }
                             if(book.online!=null) {
                                 // A force-stop skips onPause. Checkpoint only a successful,
                                 // visible jump; inspecting or downloading never counts as reading.
@@ -1081,7 +1330,7 @@ public final class BookActivity extends Page implements RichPage.Actions {
                                 if(remote!=null && remote.display(BookActivity.this,books,book,located,trail))
                                     completed=located[2]==100;
                                 if(reading) book.online.displayed(BookActivity.this,chapter);
-                                if(jumped && reading) savePosition();
+                                if(jumped && reading && !previewingHit()) savePosition();
                                 if(reflow) loadPictures(view,false);
                                 else if(jump==null && (find==null || find.origin==null && draft==null)) retryPictures(view);
                             }
@@ -1089,6 +1338,13 @@ public final class BookActivity extends Page implements RichPage.Actions {
                             else reopenNotes();
                             if(reading && !fixed && !view.full) themes.resume();
                             reopenWord();
+                            if(afterRestore!=null) {
+                                Runnable next=afterRestore;
+                                afterRestore=null;
+                                scroll.post(()->{
+                                    if(reading && request==generation && !isFinishing() && !isDestroyed()) next.run();
+                                });
+                            }
                             if(fixed && (width!=scroll.getWidth() || height!=scroll.getHeight())) scroll.post(resizePage);
                             return true;
                         }
@@ -1097,7 +1353,8 @@ public final class BookActivity extends Page implements RichPage.Actions {
             } catch(IOException | JSONException | RuntimeException e) {
                 if(jump!=null) {findFailed(request,jump);return;}
                 loadFailed(request,index,retry,e instanceof Online.Problem || e instanceof Dav.Problem ? e.getMessage() :
-                        book.online!=null?"章节读取失败，请检查网络或缓存":"章节读取失败，请检查本机副本");
+                        book.online!=null?"章节读取失败，请检查网络或缓存":"章节读取失败，请检查本机副本",
+                        e instanceof SourceSessions.LoginRequired login?login:null);
             }
         });
     }
@@ -1155,17 +1412,21 @@ public final class BookActivity extends Page implements RichPage.Actions {
                     scroll.scrollBy(0,now.getLineTop(line)-before);
                     if(y==restoredY) restoredY=scroll.getScrollY();
                 }
-                updateBookmark();
                 updateFooter();
+                updateBookmark();
                 return true;
             }
         });
     }
 
-    private void loadFailed(int request,int index,Runnable retry,String reason) {
+    private void loadFailed(int request,int index,Retry retry,String reason) {
+        loadFailed(request,index,retry,reason,null);
+    }
+    private void loadFailed(int request,int index,Retry retry,String reason,SourceSessions.LoginRequired login) {
         runOnUiThread(()->{
             if(request!=generation || isDestroyed() || isFinishing()) return;
-            if(recovery!=null) showFailure(index,reason,retry);
+            afterRestore=null;
+            if(recovery!=null) showFailure(index,reason,retry,login);
             else message(reason);
             if(page==null) {
                 if(recovery==null) finish();
@@ -1193,8 +1454,11 @@ public final class BookActivity extends Page implements RichPage.Actions {
         if(!marksPending || !reading || !ready || selecting || isFinishing() || isDestroyed()) return;
         marksPending=false;
         int version=marksVersion,opening=generation;
+        var outline=noteList!=null && noteList.listing()?stops:null;
+        var edition=book;
         io.execute(()->{
             var latest=readMarks();
+            readerNotes.prepare(books,edition,outline,latest);
             runOnUiThread(()->{
                 if(!reading || version!=marksVersion || isFinishing() || isDestroyed()) return;
                 if(!ready || selecting || generation!=opening) {
@@ -1203,7 +1467,7 @@ public final class BookActivity extends Page implements RichPage.Actions {
                     return;
                 }
                 displayMarks(latest);
-                if(noteList!=null) noteList.refresh(ReaderNotes.items(book,titles,latest));
+                if(noteList!=null) noteList.refresh(readerNotes.items(book,titles,latest));
             });
         });
     }
@@ -1212,6 +1476,40 @@ public final class BookActivity extends Page implements RichPage.Actions {
         marksVersion++;
         marksPending=false;
         displayMarks(marks);
+    }
+
+    private static final class Ink extends CharacterStyle {
+        final String revision;
+        Ink(String revision) { this.revision=revision; }
+        @Override public void updateDrawState(TextPaint paint) { paint.setUnderlineText(true); }
+    }
+
+    // Hit only the visible part of the saved span, not a nearby link, the
+    // margin or a soft wrap. Let Layout handle bidi text and first-line indents.
+    private boolean pickMark(float x,float y) {
+        Layout layout=prose.getLayout();
+        if(layout==null || !(prose.getText() instanceof Spanned text)) return false;
+        x-=prose.getTotalPaddingLeft();
+        y-=prose.getTotalPaddingTop();
+        if(y<0 || y>=layout.getHeight() || x<0 || x>=layout.getWidth()) return false;
+        int line=layout.getLineForVertical((int)y);
+        int first=layout.getLineStart(line),end=layout.getLineVisibleEnd(line);
+        if(end<=first || x<layout.getLineLeft(line) || x>=layout.getLineRight(line)) return false;
+        Ink[] hits=text.getSpans(first,end,Ink.class);
+        for(int i=hits.length-1;i>=0;i--) {
+            Ink ink=hits[i];
+            int a=Math.max(first,text.getSpanStart(ink)),b=Math.min(end,text.getSpanEnd(ink));
+            if(b<=a) continue;
+            android.graphics.Path path=new android.graphics.Path();
+            layout.getSelectionPath(a,b,path);
+            android.graphics.Region hit=new android.graphics.Region();
+            hit.setPath(path,new android.graphics.Region((int)x,(int)y,(int)x+1,(int)y+1));
+            if(hit.isEmpty()) continue;
+            noteState=ReaderNotesPanel.State.detail(ink.revision);
+            showMarks();
+            return true;
+        }
+        return false;
     }
 
     private void displayMarks(List<Marks.Entry> marks) {
@@ -1237,8 +1535,8 @@ public final class BookActivity extends Page implements RichPage.Actions {
                 int to=slice.endOffset(from+entry.quote.length());
                 from=slice.offset(from);
                 if(to<=from) continue;
-                text.setSpan(new UnderlineSpan(),from,to,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                if(!entry.note.isEmpty()) text.setSpan(new BackgroundColorSpan(0xffffeac7),
+                text.setSpan(new Ink(entry.revision),from,to,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                if(!entry.note.isEmpty()) text.setSpan(new BackgroundColorSpan(Page.night?0xff59422a:0xffffeac7),
                         from,to,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             }
         }
@@ -1246,7 +1544,7 @@ public final class BookActivity extends Page implements RichPage.Actions {
             var hit=find.hits.get(find.selected);
             if(hit.chapter()==chapter && hit.document().equals(page.document) && slice.contains(hit.start())) {
                 int from=slice.offset(hit.start()),to=slice.endOffset(hit.end());
-                if(to>from) text.setSpan(new BackgroundColorSpan(0xff8adbc4),from,to,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                if(to>from) text.setSpan(new BackgroundColorSpan(Page.night?0xff365846:0xff8adbc4),from,to,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             }
         }
         prose.setText(text);
@@ -1267,8 +1565,11 @@ public final class BookActivity extends Page implements RichPage.Actions {
         if(spread!=null) return 0;
         if(scroll.getScrollY()==restoredY) return restoredOffset;
         int offset=currentOffset();
-        if(scroll.getScrollY()>0 && rendering.slice.next<0 && !scroll.canScrollVertically(1))
-            offset=Math.max(offset,section.last());
+        if(scroll.getScrollY()>0 && rendering.slice.next<0 && !scroll.canScrollVertically(1)) {
+            // The next TOC entry may share the file but have its own view.
+            int end=rendering.slice.rawEnd(rendering.slice.text.length());
+            if(end>0) offset=Math.max(offset,section.points[section.slot(end-1)]);
+        }
         return offset;
     }
 
@@ -1281,6 +1582,7 @@ public final class BookActivity extends Page implements RichPage.Actions {
         Marks.Entry found=spread!=null && !bookmarks.isEmpty()?bookmarks.get(0):null;
         for(int i=0;i<anchors.size();i++) {
             int at=anchors.get(i);
+            if(activeStop>=0 && section.slot(at)!=activeStop) continue;
             if(at>=from && (at<to || at==to && to==page.body.length())) {
                 found=bookmarks.get(i);
                 break;
@@ -1296,20 +1598,23 @@ public final class BookActivity extends Page implements RichPage.Actions {
         if(spread!=null && spread.paired()) {
             PageSpread frame=spread;
             String[] choices={bookmarkChoice(frame.left,"左页"),bookmarkChoice(frame.right,"右页")};
-            new AlertDialog.Builder(this).setTitle("书签").setItems(choices,(d,i)->{
+            ReaderDisplay.show(new AlertDialog.Builder(this).setTitle("书签").setItems(choices,(d,i)->{
                 if(!ready || spread!=frame) return;
                 int index=i==0?frame.left:frame.right;
                 focusPage(index);
                 Marks.Entry saved=fixedBookmark(index);
                 if(saved==null) saveMark(0,0,"");
                 else delete(saved);
-            }).setNegativeButton("取消",null).show();
+            }).setNegativeButton("取消",null).create());
             return;
         }
         updateBookmark();
         if(visibleBookmark!=null) delete(visibleBookmark);
         else {
             int from=currentOffset();
+            // Two inline TOC entries can share one sheet. A bookmark added
+            // after a jump belongs to the chapter named in the header.
+            if(activeStop>=0) from=Math.max(from,section.points[activeStop]);
             saveMark(from,from,"");
         }
     }
@@ -1325,7 +1630,9 @@ public final class BookActivity extends Page implements RichPage.Actions {
 
     private boolean saveMark(int from,int to,String note) {
         try {
-            boolean added=Marks.add(this,book.id,page,from,to,note);
+            int limit=rendering.slice.excerptEnd(section,from,page.body.length());
+            if(to>limit) {message("正文已变化，请重新选择原文");return false;}
+            boolean added=Marks.add(this,book.id,page,from,to,note,limit);
             localMarks(readMarks());
             message(!added?"已保存过这条批注":from==to?"已添加书签":note.isEmpty()?"已划线":"笔记已保存");
             return true;
@@ -1371,28 +1678,148 @@ public final class BookActivity extends Page implements RichPage.Actions {
         reopenWord();
     }
 
-    private final class Selection implements ActionMode.Callback {
+    private void pageMoved() {
+        jumped=true;
+        completed=false;
+        restoredY=scroll.getScrollY();
+        restoredOffset=currentOffset();
+        updateFooter();
+        updateBookmark();
+    }
+
+    private android.app.Dialog passageDialog;
+    private final class Selection implements ActionMode.Callback,android.view.ViewTreeObserver.OnPreDrawListener {
+        private LinearLayout strip;
+        private TextView previous,next;
+        private TextView tool(String name,Runnable action) {
+            TextView button=label(name,15,WHITE,true);
+            button.setGravity(Gravity.CENTER);
+            button.setSingleLine();
+            button.setAutoSizeTextTypeUniformWithConfiguration(10,16,1,android.util.TypedValue.COMPLEX_UNIT_SP);
+            button.setOnClickListener(v->action.run());
+            add(strip,button,0,FULL,name.length()==1?.72f:name.length()==3?1.3f:1);
+            return button;
+        }
+
+        @Override public boolean onPreDraw() {
+            Layout layout=prose.getLayout();
+            int a=prose.getSelectionStart(),b=prose.getSelectionEnd();
+            if(strip==null || layout==null || a<0 || b<0) return true;
+            int from=Math.min(a,b),to=Math.max(a,b);
+            int origin=scroll.getPaddingTop()+prose.getTop()+prose.getTotalPaddingTop()-scroll.getScrollY();
+            int top=origin+layout.getLineTop(layout.getLineForOffset(from));
+            int bottom=origin+layout.getLineBottom(layout.getLineForOffset(Math.max(from,to-1)));
+            int upper=top-strip.getHeight()-dp(10),lower=bottom+dp(26);
+            int limit=scroll.getHeight()-strip.getHeight()-dp(4);
+            strip.setTranslationY(upper>=dp(4)?upper:lower<=limit?lower:Math.max(0,limit));
+            if(previous!=null) {
+                enable(previous,scroll.paginated() && from>=scroll.start() &&
+                        (scroll.start()>0 || rendering.slice.previous>=0));
+                enable(next,scroll.paginated() && to<=scroll.end() &&
+                        (scroll.number()<scroll.total() || rendering.slice.next>=0));
+            }
+            return true;
+        }
+        private void enable(View button,boolean value) {
+            if(value==button.isEnabled()) return;
+            button.setEnabled(value);
+            button.setAlpha(value?1f:.35f);
+        }
+        private void extend(ActionMode mode,boolean forward) {
+            if(!ready || !scroll.paginated() || !(prose.getText() instanceof android.text.Spannable text)) return;
+            int a=prose.getSelectionStart(),b=prose.getSelectionEnd();
+            if(a<0 || b<0 || a==b) return;
+            int from=Math.min(a,b),to=Math.max(a,b);
+            if(forward?scroll.number()==scroll.total():scroll.number()==1) {
+                var passage=rendering.slice.passage(page,section,from,to,forward);
+                int first=passage==null?-1:ReaderPassagePanel.first(passage);
+                if(first<0) {
+                    message("无法跨页选取，请缩短选区或避开脚注和章节边界");
+                    return;
+                }
+                int request=generation;
+                mode.finish();
+                passageDialog=new android.app.Dialog(BookActivity.this);
+                passageDialog.setOnDismissListener(d->{
+                    if(passageDialog==d) passageDialog=null;
+                });
+                new ReaderPassagePanel(BookActivity.this,passageDialog,passage,first,(start,end,note)->{
+                    if(!ready || request!=generation || !reading) {message("正文已变更，请重新选择");return;}
+                    if(note) editNote(start,end);
+                    else saveMark(start,end,"");
+                });
+                return;
+            }
+            if(forward && scroll.end()<text.length()) {
+                to=scroll.end();
+                while(to<text.length() && Character.isWhitespace(text.charAt(to))) to++;
+                if(to==text.length()) return;
+                to=Character.offsetByCodePoints(text,to,1);
+            } else if(!forward && scroll.start()>0) {
+                from=scroll.start();
+                while(from>0 && Character.isWhitespace(text.charAt(from-1))) from--;
+                if(from==0) return;
+                from=Character.offsetByCodePoints(text,from,-1);
+            } else return;
+            int start=rendering.slice.raw(from),end=rendering.slice.rawEnd(to);
+            if(page.bytes(end)-page.bytes(start)>Marks.QUOTE_BYTES && rendering.slice.excerptEnd(section,start,end)==end) {
+                message("跨页选中文字太长，请缩短后重试");
+                return;
+            }
+            if(!scroll.move(forward,false)) return;
+            android.text.Selection.setSelection(text,from,to);
+            pageMoved();
+        }
         private static final int HIGHLIGHT=101, NOTE=102, FIND=103, LOOKUP=104;
         @Override public boolean onCreateActionMode(ActionMode mode,Menu menu) {
             selecting=true;
-            menu.add(0,HIGHLIGHT,0,"划线").setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM);
-            menu.add(0,NOTE,1,"写笔记").setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM);
-            if(!extra()) menu.add(0,FIND,2,"查全书").setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM);
-            menu.add(0,LOOKUP,3,"查词").setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM);
+            BookActivity.this.menu.show(false);
+            strip=row();
+            strip.setBackground(fill(GREEN,12));
+            android.widget.FrameLayout host=(android.widget.FrameLayout)scroll.getParent();
+            boolean multiple=scroll.paginated() &&
+                    (scroll.total()>1 || rendering.slice.previous>=0 || rendering.slice.next>=0);
+            if(multiple) {
+                previous=tool("‹",()->extend(mode,false));
+                previous.setContentDescription("选至上页");
+            }
+            tool("划线",()->perform(mode,HIGHLIGHT));
+            tool("写笔记",()->perform(mode,NOTE));
+            tool("查词",()->perform(mode,LOOKUP));
+            if(!extra()) tool("查全书",()->perform(mode,FIND));
+            tool("复制",()->{ prose.onTextContextMenuItem(android.R.id.copy);mode.finish(); });
+            if(multiple) {
+                next=tool("›",()->extend(mode,true));
+                next.setContentDescription("选至下页");
+            }
+            host.addView(strip,new android.widget.FrameLayout.LayoutParams(
+                    Math.min(host.getWidth()-dp(12),dp(multiple?420:350)),dp(48),Gravity.TOP|Gravity.CENTER_HORIZONTAL));
+            prose.getViewTreeObserver().addOnPreDrawListener(this);
             return true;
         }
-        @Override public boolean onPrepareActionMode(ActionMode mode,Menu menu) { return false; }
+        @Override public boolean onPrepareActionMode(ActionMode mode,Menu menu) {
+            // Native selection handles, with the same five actions on narrow screens.
+            menu.clear();
+            return true;
+        }
         @Override public void onDestroyActionMode(ActionMode mode) {
             selecting=false;
+            var observer=prose.getViewTreeObserver();
+            if(observer.isAlive()) observer.removeOnPreDrawListener(this);
+            if(strip!=null && strip.getParent() instanceof android.view.ViewGroup host) host.removeView(strip);
+            strip=null;
+            previous=next=null;
             prose.post(BookActivity.this::refreshPendingMarks);
         }
         @Override public boolean onActionItemClicked(ActionMode mode,MenuItem item) {
-            if(item.getItemId()!=HIGHLIGHT && item.getItemId()!=NOTE && item.getItemId()!=FIND && item.getItemId()!=LOOKUP) return false;
+            return false;
+        }
+        private boolean perform(ActionMode mode,int id) {
             int a=prose.getSelectionStart(),b=prose.getSelectionEnd();
             int from=Math.min(a,b),to=Math.max(a,b);
             if(!ready || from<0 || to<=from || to>prose.length()) return true;
-            if(item.getItemId()==LOOKUP) { lookupWord(mode,from,to);return true; }
-            if(item.getItemId()==FIND) {
+            if(id==LOOKUP) { lookupWord(mode,from,to);return true; }
+            if(id==FIND) {
                 String query=rendering.slice.text.substring(from,to).trim();
                 if(query.isEmpty() || query.length()>ReaderFind.MAX_QUERY || query.indexOf('\ufffc')>=0) {
                     message("请选择不超过 128 个字符的正文");
@@ -1405,16 +1832,35 @@ public final class BookActivity extends Page implements RichPage.Actions {
             from=rendering.slice.raw(from);
             to=rendering.slice.rawEnd(to);
             if(to<=from) {message("请选择正文文字");return true;}
-            if(page.bytes(to)-page.bytes(from)>2048) {
+            boolean write=id==NOTE;
+            if(rendering.slice.excerptEnd(section,from,to)<to) {
+                var pieces=rendering.slice.excerpts(page,section,from,to);
+                if(pieces.isEmpty()) {message("请选择正文文字");return true;}
+                mode.finish();
+                chooseExcerpt(pieces,write);
+                return true;
+            }
+            if(page.bytes(to)-page.bytes(from)>Marks.QUOTE_BYTES) {
                 message("选中文字太长，请缩短后重试");
                 return true;
             }
-            boolean write=item.getItemId()==NOTE;
             mode.finish();
             if(write) editNote(from,to);
             else saveMark(from,to,"");
             return true;
         }
+    }
+
+    private void chooseExcerpt(List<ReaderSlice.Excerpt> pieces,boolean write) {
+        int request=generation;
+        var dialog=new android.app.Dialog(this);
+        passageDialog=dialog;
+        dialog.setOnDismissListener(d->{ if(passageDialog==d) passageDialog=null; });
+        ReaderExcerptPicker.show(this,dialog,page,pieces,write,part->{
+            if(!ready || !reading || generation!=request) {message("正文已变更，请重新选择");return;}
+            if(write) editNote(part.start(),part.end());
+            else saveMark(part.start(),part.end(),"");
+        });
     }
 
     private void editNote(int from,int to) {
@@ -1428,6 +1874,7 @@ public final class BookActivity extends Page implements RichPage.Actions {
         }
     }
 
+    private final ReaderNotes readerNotes=new ReaderNotes();
     private ReaderNotesPanel noteList;
     private ReaderNotesPanel.State noteState;
     private boolean resumeNotes,exportingNotes;
@@ -1461,7 +1908,7 @@ public final class BookActivity extends Page implements RichPage.Actions {
             else Marks.edit(this,book.id,item.entry(),value);
             var marks=Marks.list(this,book.id);
             localMarks(marks);
-            noteList.replace(ReaderNotes.items(book,titles,marks));
+            noteList.replace(readerNotes.items(book,titles,marks));
             return true;
         } catch(JSONException failure) {
             message("批注已变动或内容过长，请重新检查");
@@ -1474,10 +1921,14 @@ public final class BookActivity extends Page implements RichPage.Actions {
         int request=++notesRequest,opening=generation;
         var edition=book;
         var catalog=titles;
+        // Inline edits need only the chapter already on screen.
+        var outline=noteState!=null && (noteState.fromText() || noteState.range()!=null)?null:stops;
         resumeNotes=true;
         io.execute(()->{
             try {
-                var items=ReaderNotes.items(edition,catalog,Marks.list(this,edition.id));
+                var entries=Marks.list(this,edition.id);
+                readerNotes.prepare(books,edition,outline,entries);
+                var items=readerNotes.items(edition,catalog,entries);
                 runOnUiThread(()->{
                     if(notesRequest!=request || !reading || isFinishing() || isDestroyed()) return;
                     if(opening!=generation || !ready || edition!=book) {hideNotes(false);return;}
@@ -1535,6 +1986,11 @@ public final class BookActivity extends Page implements RichPage.Actions {
         trackReading();
     }
 
+    @Override protected void onActivityResult(int request,int result,android.content.Intent data) {
+        super.onActivityResult(request,result,data);
+        themes.result(request,result,data);
+    }
+
     @Override protected void onResume() {
         super.onResume();
         if(book!=null) Marks.store(this).registerOnSharedPreferenceChangeListener(marksChanged);
@@ -1556,7 +2012,35 @@ public final class BookActivity extends Page implements RichPage.Actions {
         trackReading();
     }
 
+    private boolean canCheckpoint() {
+        return ready && reading && !isFinishing() && !isDestroyed() && !extra() &&
+                !selecting && !prose.hasSelection() && !previewingHit();
+    }
+
+    private void scheduleCheckpoint() {
+        if(!canCheckpoint()) return;
+        if(checkpointPending) scroll.removeCallbacks(checkpoint);
+        checkpointPending=scroll.postDelayed(checkpoint,600);
+    }
+
+    private void checkpointPosition() {
+        if(canCheckpoint()) savePosition();
+        else cancelCheckpoint();
+    }
+
+    private void cancelCheckpoint() {
+        if(checkpointPending) scroll.removeCallbacks(checkpoint);
+        checkpointPending=false;
+    }
+
     private void savePosition() {
+        cancelCheckpoint();
+        if(previewingHit()) {
+            // Going to the shelf explicitly accepts the visible result. Pausing,
+            // changing typography or rotating during a search does not.
+            if(!isFinishing() || !ready) return;
+            jumped=true;
+        }
         if(spread!=null && !extra() && jumped) {
             // On a resize or an in-flight turn, only commit the last displayed page.
             int pct=(int)(100L*chapter/book.linearCount);
@@ -1581,6 +2065,8 @@ public final class BookActivity extends Page implements RichPage.Actions {
 
     @Override protected void onPause() {
         volumeKeys=0;
+        if(passageDialog!=null) passageDialog.dismiss();
+        if(reviews!=null) reviews.dismiss();
         pageIndex.pause();
         if(lookup!=null) { lookup.close();lookup=null; }
         themes.pause();
@@ -1612,9 +2098,11 @@ public final class BookActivity extends Page implements RichPage.Actions {
     }
 
     @Override protected void onDestroy() {
+        cancelCheckpoint();
         pageIndex.close();
         themes.close();
         if(device!=null) device.close();
+        if(sheetPanel!=null) sheetPanel.close();
         generation++;
         hideNotes(false);
         if(scroll!=null) {

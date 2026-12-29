@@ -166,7 +166,7 @@ public final class BookLinkPanel extends Fragment {
         if(!current()) { close(); return; }
         if(added) { close(); p.linkAdded(); return; }
         detachViews();
-        Dialog d=dialog=new Dialog(p,android.R.style.Theme_Material_Light_Dialog_NoActionBar);
+        Dialog d=dialog=new Dialog(p,Page.dialogTheme);
         d.getWindow().setBackgroundDrawable(p.fill(PAPER,22));
         d.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE |
                 WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN);
@@ -196,7 +196,7 @@ public final class BookLinkPanel extends Fragment {
         }
         body.addView(head,FULL,AUTO);
         if(menu) {
-            method(p,body,"file","导入本地书","TXT、EPUB、MOBI、AZW3",()->{
+            method(p,body,"file","导入本地书",Publication.LABEL,()->{
                 if(dialog==d) { close(); p.pick(); }
             });
             p.rule(body);
@@ -210,7 +210,7 @@ public final class BookLinkPanel extends Fragment {
             body.addView(row,FULL,AUTO);
         } else {
             if(!error.isEmpty()) {
-                body.addView(p.label(error,14,0xffa34918,false),FULL,AUTO);
+                body.addView(p.label(error,14,Page.ERROR,false),FULL,AUTO);
                 p.gap(body,10);
             }
             boolean confirm=book!=null;

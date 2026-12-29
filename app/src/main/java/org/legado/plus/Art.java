@@ -19,7 +19,13 @@ final class Art extends View {
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
     }
 
-    static Art coast(Context c) { return new Art(c,null); }
+    private AppAppearance scene;
+    static Art coast(Page page) { return coast(page,page.appearance); }
+    static Art coast(Context c,AppAppearance theme) {
+        Art art=new Art(c,null);
+        art.scene=theme;
+        return art;
+    }
 
     @Override protected void onMeasure(int width,int height) {
         if(title!=null && MeasureSpec.getMode(height)!=MeasureSpec.EXACTLY) {
@@ -82,23 +88,33 @@ final class Art extends View {
         p.setColor(color);
         c.drawPath(shape,p);
     }
+    private int tint(int original,float weight) {
+        if(scene.original()) return original;
+        int tint=AppAppearance.mix(scene.paper(),scene.accent(),weight);
+        return scene.dark()?tint:AppAppearance.mix(original,tint,.89f);
+    }
     private void sea(Canvas c) {
-        grad(c,0xffd3e7df,0xffffefc9,100,360);
-        circle(c,0xffffae68,257,52,26);
-        ridge(c,0xffb3cec1,360,93,13,4);
-        ridge(c,0xff82afa2,360,99,10,13);
-        ridge(c,0xff568c80,360,105,6,1);
+        boolean night=scene.dark();
+        grad(c,tint(0xffd3e7df,.14f),night?tint(0,.48f):0xffffefcf,100,360);
+        if(night) {
+            Random stars=new Random(31);
+            for(int i=0;i<32;i++) circle(c,0xc0f5f1da,170+stars.nextInt(190),6+stars.nextInt(56),.45f+stars.nextFloat()*.55f);
+        }
+        circle(c,night?0xfffff0c7:0xffffae68,257,52,night?20:26);
+        ridge(c,tint(0xffb3cec1,night?.32f:.26f),360,93,13,4);
+        ridge(c,tint(0xff82afa2,night?.21f:.48f),360,99,10,13);
+        ridge(c,tint(0xff568c80,night?.16f:.72f),360,105,6,1);
         gradWater(c);
         Random r=new Random(18);
         for(int i=0;i<160;i++) {
             float x=130+r.nextInt(220), y=110+r.nextInt(50);
             rect(c,Math.abs(x-251)<18 ? 0x9affefb6:0x60f5f6d3,x,y,1+r.nextInt(16),.5f);
         }
-        poly(c,0xff356f65,175,131,211,121,233,118,248,104,266,102,284,91,302,92,313,86,348,88,360,66,360,160,128,160,148,149,167,140);
-        poly(c,0xff214f49,201,145,224,125,242,121,255,114,280,112,311,99,329,85,360,78,360,160,201,160);
+        poly(c,tint(0xff356f65,night?.12f:.80f),175,131,211,121,233,118,248,104,266,102,284,91,302,92,313,86,348,88,360,66,360,160,128,160,148,149,167,140);
+        poly(c,tint(0xff214f49,night?.045f:.92f),201,145,224,125,242,121,255,114,280,112,311,99,329,85,360,78,360,160,201,160);
         for(int i=0;i<80;i++) {
             float x=301+r.nextInt(60), y=103-(x-301)*.35f+r.nextInt(14), h=10+r.nextInt(24);
-            pine(c,x,y,h,0xff204e42);
+            pine(c,x,y,h,tint(0xff204e42,night?.03f:.98f));
         }
         // Lantern room, parapet, plaster and the shaded side of the tower.
         c.save();
@@ -119,19 +135,23 @@ final class Art extends View {
         poly(c,0xffba5737,-27,-9,-22,-15,-11,-15,-6,-9);
         rect(c,DARK,-21,-6,3,6);
         c.restore();
-        bird(c,203,34,6,DARK); bird(c,217,28,4,DARK); bird(c,217,43,3.6f,DARK);
+        if(!night) {
+            bird(c,203,34,6,DARK); bird(c,217,28,4,DARK); bird(c,217,43,3.6f,DARK);
+        }
+        int foreground=scene.original()?0xff103c37:AppAppearance.mix(night?scene.paper():scene.accent(),Color.BLACK,.38f);
         for(int i=0;i<185;i++) {
             float x=156+r.nextInt(205), y=171-(x-156)*.25f+r.nextInt(20);
-            pine(c,x,y,r.nextInt(23)+3,0xff103c37);
+            pine(c,x,y,r.nextInt(23)+3,foreground);
         }
         p.setColor(Color.WHITE);
-        p.setShader(new LinearGradient(55,0,244,0,0xffe6efe3,0x00e6efe3,Shader.TileMode.CLAMP));
+        int veil=scene.original()?0xffe6efe3:scene.soft();
+        p.setShader(new LinearGradient(100,0,245,0,veil,veil&0xffffff,Shader.TileMode.CLAMP));
         c.drawRect(0,0,255,160,p);
         p.setShader(null);
     }
     private void gradWater(Canvas c) {
         c.save(); c.translate(0,109);
-        grad(c,0xffc9dcd1,0xff6baea3,51,360);
+        grad(c,tint(0xffc9dcd1,scene.dark()?.34f:.2f),tint(0xff6baea3,scene.dark()?.06f:.53f),51,360);
         c.restore();
     }
     private void pine(Canvas c,float x,float y,float h,int color) {

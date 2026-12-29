@@ -74,6 +74,26 @@ impl Publication {
     fs::write(out.join("imported-epub.css"), read("imported-epub.css")).unwrap();
     fs::write(out.join("fixed_epub.rs"), read("fixed_epub.rs")).unwrap();
     let fixed = read("fixed_pages.rs");
+    // Share the Kindle page count, subprocess limits and PDF outline validation.
+    let folio = [
+        part(&fixed, "const MAX_PAGES:", "\n"),
+        part(
+            &fixed,
+            "const MAX_OUTLINE_ITEMS:",
+            "pub(super) const INDEX:",
+        ),
+        part(&fixed, "struct OutlineEntry {", "\n}"),
+        "}",
+        part(&fixed, "fn decoder_command(", "fn decode_to_file("),
+        part(&fixed, "fn title(text:", "fn pdf_outline("),
+    ]
+    .join("\n");
+    assert!(folio.contains("\"kindle-pages\""));
+    fs::write(
+        out.join("folio_shared.rs"),
+        folio.replace("\"kindle-pages\"", "\"libpluspages.so\""),
+    )
+    .unwrap();
     fs::write(
         out.join("epub_links.rs"),
         format!(
@@ -98,13 +118,15 @@ impl Publication {
     fs::write(
         out.join("covers.rs"),
         format!(
-            "use std::ffi::{{c_int,c_void}};\n{}\n{}",
+            "use std::ffi::{{c_int,c_void}};\nuse std::io::{{self, Write}};\n{}{}\n{}\n{}",
+            part(&covers, "const PNG_SIGNATURE:", "unsafe extern \"C\""),
             part(&covers, "unsafe extern \"C\"", "pub fn is_cover_file"),
             part(
                 &covers,
                 "pub(super) fn image_dimensions",
                 "pub(super) fn valid_thumbnail"
-            )
+            ),
+            part(&covers, "fn png_chunk(", "pub(super) fn shared_thumbnail(")
         ),
     )
     .unwrap();
@@ -131,9 +153,19 @@ impl Publication {
         ),
     )
     .unwrap();
+    for name in ["document_import", "fb2"] {
+        let file = format!("{name}.rs");
+        fs::write(out.join(&file), read(&file)).unwrap();
+    }
+    for kind in ["html", "docx", "rtf"] {
+        let file = format!("document_{kind}.rs");
+        fs::write(out.join(format!("kindle_{file}")), read(&file)).unwrap();
+    }
     let mut modules = String::new();
     for name in [
         "epub",
+        "document_import",
+        "fb2",
         "fixed_epub",
         "mobi",
         "covers",

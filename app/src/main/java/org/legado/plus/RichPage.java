@@ -139,30 +139,43 @@ final class RichPage {
         if(!number.isEmpty() && !name.startsWith(number)) name=number+"　"+name;
         heading=full || begin>0 || slice.previous>=0 || topHeading[0] && !separateOpening ||
                 slice.text.startsWith(name+"\n") ? "" : name;
-        if(!full && style!=null && (style.indent() || style.paragraph()!=0)) {
+        if(!full && style!=null && (style.indent() || style.paragraph()!=0 || style.line()!=0)) {
             int gap=media==null?style.px(style.paragraph(),em):Math.round(style.paragraph()*media.density());
-            paragraphs(reserved,Math.min(width/2,Math.round(2*em)),gap,name,title);
+            int line=media==null?style.px(style.line(),em):Math.round(style.line()*media.density());
+            paragraphs(reserved,Math.min(width/2,Math.round(2*em)),line,gap,name,title);
         }
     }
 
     /** Only actual paragraph endings receive extra space, not wrapped lines
      * or the temporary breaks inserted around an online illustration. */
-    private static final class ParagraphGap implements LineHeightSpan {
-        private final BitSet endings=new BitSet();
-        private final int pixels;
-        ParagraphGap(int pixels) { this.pixels=pixels; }
+    static final class Spacing implements LineHeightSpan {
+        final BitSet endings=new BitSet();
+        private final int line,paragraph;
+        Spacing(int line,int paragraph) { this.line=line;this.paragraph=paragraph; }
+        int after(CharSequence text,int end) {
+            if(end<=0 || end>=text.length()) return 0;
+            return endings.get(end)?paragraph:line;
+        }
         @Override public void chooseHeight(CharSequence text,int start,int end,int spanStartY,int lineTop,
                                            Paint.FontMetricsInt fm) {
-            if(endings.get(end)) {
-                fm.descent+=pixels;
-                fm.bottom+=pixels;
-            }
+            // Android already adds the line extra. Only adjust at a real
+            // paragraph boundary, never accumulate metrics across soft wraps.
+            if(!endings.get(end)) return;
+            int pixels=paragraph-line;
+            fm.descent+=pixels;
+            fm.bottom+=pixels;
         }
     }
 
-    private void paragraphs(BitSet reserved,int margin,int gap,String heading,String title) {
+    static Spacing spacing(CharSequence text) {
+        if(!(text instanceof Spanned styled)) return null;
+        Spacing[] spans=styled.getSpans(0,text.length(),Spacing.class);
+        return spans.length==0?null:spans[0];
+    }
+
+    private void paragraphs(BitSet reserved,int margin,int line,int gap,String heading,String title) {
         String text=slice.text;
-        ParagraphGap spacing=gap>0?new ParagraphGap(gap):null;
+        Spacing spacing=gap>0 || line>0?new Spacing(line,gap):null;
         int run=-1;
         for(int a=0,next;a<text.length();a=next) {
             int stop=text.indexOf('\n',a);
@@ -194,7 +207,7 @@ final class RichPage {
             }
         }
         if(run>=0) span(new LeadingMarginSpan.Standard(margin,0),run,text.length());
-        if(spacing!=null && !spacing.endings.isEmpty()) span(spacing,0,text.length());
+        if(spacing!=null && !text.isEmpty()) span(spacing,0,text.length());
     }
 
     static int anchor(JSONObject data,TxtPosition page,String fragment) {
@@ -226,9 +239,10 @@ final class RichPage {
 
     // Replace a missing illustration in place. The span and every character
     // offset survive the transition, including an active text selection.
-    private final class Illustration extends ReplacementSpan {
+    private final class Illustration extends ReplacementSpan implements ReaderImages.Illustrated {
         final int index,width,height,line;
         ReaderImages.Picture image;
+        @Override public ReaderImages.Picture picture() { return image; }
         boolean limited,stale;
         Illustration(int index,int width,int height,float em) {
             this.index=index;this.width=width;this.height=height;line=Math.round(em*1.8f);
@@ -271,6 +285,10 @@ final class RichPage {
             return ()->{
                 if(slot.image!=null) return;
                 slot.image=loaded;
+                if(loaded!=null) {
+                    loaded.attached=slot;
+                    media.pictureChanged();
+                }
                 slot.limited=file.limited();
                 redraw(slot,prose);
             };
@@ -338,7 +356,10 @@ final class RichPage {
         }
         @Override public void updateDrawState(TextPaint paint) {
             updateMeasureState(paint);
-            if((flags&16)!=0) paint.setColor(Color.rgb(gray,gray,gray));
+            if((flags&16)!=0) {
+                int value=Page.night?Math.max(155,225-gray/2):gray;
+                paint.setColor(Color.rgb(value,value,value));
+            }
             if((flags&64)!=0) paint.setUnderlineText(true);
             if((flags&128)!=0) paint.setStrikeThruText(true);
         }
@@ -374,7 +395,7 @@ final class RichPage {
                 c.drawRoundRect(x+size*.14f,cy-size*.5f,x+w-size*.14f,cy+size*.5f,size*.18f,size*.18f,ink);
                 ink.setStyle(Paint.Style.FILL);
             }
-            ink.setColor(circle?Color.WHITE:Page.GREEN);
+            ink.setColor(circle?Page.WHITE:Page.GREEN);
             c.drawText(label,cx,cy-(ink.ascent()+ink.descent())/2f,ink);
         }
     }

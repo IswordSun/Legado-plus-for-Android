@@ -76,6 +76,15 @@ final class Online {
         target.put("source",r.binding()).put("sourceName",r.item.name)
             .put("sourceUrl",r.item.url).put("sourceVersion",r.version).put("coverVersion",r.coverVersion());
     }
+    boolean includes(String owner,Sources.Item item) {
+        SourceRule selected=snapshot.rules.get(item.url);
+        return account.equals(owner) && selected!=null && selected.item.enabled && item.version.equals(selected.version);
+    }
+    JSONObject search(String owner,Sources.Item item,String keyword,int page) throws IOException {
+        if(!includes(owner,item))
+            throw new Problem("书源或账号已变化，请重新选择书源");
+        return search(item.url,keyword,page);
+    }
     JSONObject search(String sourceUrl,String keyword,int page) throws IOException {
         SourceRule r=rule(sourceUrl);
         if(keyword.trim().isEmpty() || keyword.length()>256 || page<1) throw new Problem("请输入书名或作者");
@@ -85,7 +94,7 @@ final class Online {
             String target=field(rule,"searchUrl");
             if(target.isEmpty()) target=field(rule,"ruleSearchUrl").replace("searchKey","{{key}}").replace("searchPage","{{page}}");
             if(target.isEmpty()) throw new Problem("书源未提供搜索地址");
-            OnlineRequest pageData=OnlineRequest.get(app,rule,sourceUrl,target,keyword.trim(),page);
+            OnlineRequest pageData=OnlineRequest.get(app,rule,r,target,keyword.trim(),page);
             JSONObject result=parse(app,"search",raw,pageData);
             JSONArray items=result.getJSONArray("items"), rows=new JSONArray();
             Set<String> urls=new HashSet<>();
@@ -106,7 +115,7 @@ final class Online {
         SourceRule r=match(hit);
         try {
             String raw=r.json(), url=hit.getString("bookUrl");
-            OnlineRequest response=OnlineRequest.get(app,new JSONObject(raw),r.item.url,url,"",1);
+            OnlineRequest response=OnlineRequest.get(app,new JSONObject(raw),r,url,"",1);
             JSONObject parsed=parse(app,"info",raw,response);
             JSONObject detail=new JSONObject();
             identify(detail,r);
@@ -139,7 +148,7 @@ final class Online {
             for(int page=1;!url.isEmpty();page++) {
                 if(!visited.add(url)) throw new Problem("目录分页链接重复，已保留原目录");
                 if(page>128) throw new Problem("目录分页过多，请换源");
-                OnlineRequest response=OnlineRequest.get(app,spec,r.item.url,url,"",page);
+                OnlineRequest response=OnlineRequest.get(app,spec,r,url,"",page);
                 JSONObject parsed=parse(app,"toc",raw,response);
                 JSONArray items=parsed.getJSONArray("items");
                 if(items.length()==0) throw new Problem("目录分页为空，已保留原目录");
@@ -175,10 +184,87 @@ final class Online {
     static String id(JSONObject info) {
         return "cloud://"+Wire.bindingId(info.optString("source"),info.optString("bookUrl"));
     }
-    boolean contains(JSONObject info) throws IOException {
-        match(info);
-        for(Book b:CloudShelf.visible(app,new Books(app).list())) if(b.id.equals(id(info))) return true;
-        return false;
+    // One lightweight index for a whole result list. The active edition and
+    // the account's removal journal are projected exactly as on the shelf.
+    static Set<String> shelfIds(Context app) {
+        Set<String> ids=new HashSet<>();
+        for(Book b:CloudShelf.visible(app,new Books(app).list()))
+            if(b.id.startsWith("cloud://")) ids.add(b.id);
+        return ids;
+    }
+
+    private Book shelfBook(JSONObject hit) throws IOException {
+        match(hit);
+        String id=id(hit);
+        for(Book b:CloudShelf.visible(app,new Books(app).list())) {
+            if(!id.equals(b.id)) continue;
+            if(b.cloud) return b;
+            OnlineBook local=b.online;
+            if(local!=null && local.sourceUrl.equals(hit.optString("sourceUrl"))
+                    && local.source.equals(hit.optString("source"))
+                    && local.bookUrl.equals(hit.optString("bookUrl"))) return b;
+            throw new Problem("书源关联已变化，请从书架查看");
+        }
+        return null;
+    }
+
+    private JSONObject cloudBinding(Book book,JSONObject hit) throws Problem {
+        JSONObject binding=CloudShelf.savedBinding(app,account,book);
+        if(binding!=null && (!binding.optString("source").equals(hit.optString("source")) ||
+                !binding.optString("bookUrl").equals(hit.optString("bookUrl"))))
+            throw new Problem("云端版本已变化，请重新同步书架");
+        return binding;
+    }
+
+    record Detail(JSONObject info,JSONArray chapters,Book existing) {}
+    Detail searchDetail(JSONObject hit,JSONObject previous,boolean repair) throws IOException {
+        Book book=shelfBook(hit);
+        if(book==null) return new Detail(previous!=null?previous:info(hit),null,null);
+        OnlineBook saved=book.online;
+        try {
+            if(book.cloud) {
+                // A second device already supplied the catalogue address.
+                // Only the catalogue itself needs to come from the site.
+                JSONObject binding=cloudBinding(book,hit);
+                if(binding==null) return new Detail(previous!=null?previous:info(hit),null,book);
+                JSONObject detail=new JSONObject(hit.toString()).put("name",book.title)
+                        .put("author",book.author).put("tocUrl",binding.getString("tocUrl"));
+                return new Detail(detail,null,book);
+            }
+            JSONArray rows;
+            try { rows=saved.catalogRows(); }
+            catch(Problem damaged) {
+                if(!repair) throw new Problem("本机目录已损坏，点重试可从书源恢复原目录");
+                repairCatalog(saved);
+                rows=saved.catalogRows();
+            }
+            JSONObject detail=new JSONObject(hit.toString()).put("name",book.title)
+                    .put("author",book.author).put("tocUrl",saved.tocUrl);
+            if(!book.intro.isEmpty()) detail.put("intro",book.intro);
+            if(!saved.coverUrl.isEmpty()) detail.put("coverUrl",saved.coverUrl)
+                    .put("coverFallback",saved.coverFallback).put("coverVersion",saved.coverVersion);
+            return new Detail(detail,rows,book);
+        } catch(JSONException invalid) { throw new Problem("在线书籍记录不完整"); }
+    }
+
+    // Never treat a stale detail screen as permission to restore a removed
+    // book, switch editions or overwrite a newer local table of contents.
+    Book useDetail(JSONObject info,JSONArray rows,Book expected) throws IOException {
+        Book current=shelfBook(info);
+        if(current==null && expected==null) return add(info,rows);
+        if(current==null || expected==null || current.cloud!=expected.cloud)
+            throw new Problem("书架已变化，请返回搜索结果重新打开");
+        if(current.cloud) {
+            JSONObject binding=cloudBinding(current,info);
+            if(binding!=null && !binding.optString("tocUrl").equals(info.optString("tocUrl")))
+                throw new Problem("云端目录已更新，请返回搜索结果重新打开");
+            Book local=new Books(app).addOnline(current.id,info,rows);
+            local.cloudState=current.cloudState;
+            return local;
+        }
+        if(!current.online.catalog.equals(expected.online.catalog))
+            throw new Problem("目录已更新，请返回搜索结果重新打开");
+        return current;
     }
     Book add(JSONObject info,JSONArray chapters) throws IOException {
         match(info);
@@ -277,6 +363,13 @@ final class Online {
         } catch(JSONException invalid) { throw new Problem("无法恢复本机目录"); }
     }
 
+    String reviewSpec(OnlineBook book) throws IOException {
+        book.requireCurrent(app);
+        SourceRule r=rule(book.sourceUrl);
+        if(!r.binding().equals(book.source)) throw new Problem("书源关联已变更，请重新打开书籍");
+        return r.reviewSpec();
+    }
+
     JSONObject chapter(OnlineBook book,String address) throws IOException {
         SourceRule r=rule(book.sourceUrl);
         if(!r.binding().equals(book.source)) throw new Problem("书源关联已变更，请重新搜索");
@@ -291,7 +384,7 @@ final class Online {
             for(int page=1;!next.isEmpty();page++) {
                 if(!visited.add(next)) throw new Problem("正文分页链接重复，未保存不完整的章节");
                 if(page>64) throw new Problem("正文分页过多，请换源");
-                OnlineRequest response=OnlineRequest.get(app,spec,r.item.url,next,"",page);
+                OnlineRequest response=OnlineRequest.get(app,spec,r,next,"",page);
                 JSONObject parsed=parse(app,"content",raw,response);
                 String part=parsed.optString("text","");
                 if(part.trim().isEmpty() || part.indexOf(0)>=0) throw new Problem("没有读到正文，请检查书源或登录要求");

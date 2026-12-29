@@ -17,7 +17,11 @@
 
 本项目另行实现了首页与导航、书架、阅读存储、书源助手集成和 WebDAV 同步。安卓端的 [阅读工具](app/src/main/java/org/legado/plus/BoxReadingActivity.java) 通过 [原版工具箱协议](https://github.com/jun3chou/LegadoBox/tree/1329457408f465cf47e902b865597560237d4f5d/kindle-server) 连接 Kindle。工具箱服务由用户单独运行。未引入 LegadoBox 的 SSH、蓝牙和系统管理功能。
 
+「发现」中的 [站点搜索](app/src/main/java/org/legado/plus/CatalogActivity.java) 和 [下载导入](app/src/main/java/org/legado/plus/CatalogDownload.java) 参考了 Hide On Bed 的 LegadoBox [Z-Library](https://github.com/jun3chou/LegadoBox/blob/1329457408f465cf47e902b865597560237d4f5d/kindle-server/zlib_client.go) 和 [Kmoe](https://github.com/jun3chou/LegadoBox/blob/1329457408f465cf47e902b865597560237d4f5d/kindle-server/kmoe_client.go) 的功能和分卷流程。安卓端通过独立 WebView 访问用户指定的网站，使用本机阅读器导入文件，不依赖上游 Go 服务。
+
 ## 其他组件
+
+- 手机书源登录使用 [AndroidX WebKit 1.12.1](https://developer.android.com/jetpack/androidx/releases/webkit#1.12.1) 管理独立的 WebView 配置，采用 [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0)。
 
 - [Legado plus for Kindle](https://github.com/IswordSun/Legado-plus-for-Kindle) 的阅读解析、渲染源码和构建补丁保存在 [parser/shared](parser/shared/)。安卓构建使用此目录的快照，包含本次跨端开发中的变更。
 - [在线书源解析器](parser/src/online/) 中的 HTML、JSONPath、正则及规则拆分代码沿用 Kindle 版对 [Legado Tauri reader-core](https://github.com/FanhuaAwA/legado/tree/d9f1890a160055bb95739a13a010e800966aeadd/crates/reader-core) 的适配。原作者为 Legado Tauri Contributors，保留 [MIT 许可与版权声明](parser/src/online/LICENSE-MIT.txt)。安卓端另接入分阶段解析、进程通信和资源限制。

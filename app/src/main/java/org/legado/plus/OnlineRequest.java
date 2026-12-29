@@ -226,7 +226,7 @@ final class OnlineRequest {
 
     // Imported rules can come from another device. In particular, never let a
     // link in a remote catalogue use the phone to query the local network.
-    private static void destination(Context c,URL u) throws IOException {
+    static void destination(Context c,URL u) throws IOException {
         if(c.getPackageName().equals("org.legado.plus.lab")) {
             if(u.getHost().equals("127.0.0.1") && u.getPort()>1024) return;
             throw new Problem("测试版仅允许本机样站");
@@ -279,19 +279,24 @@ final class OnlineRequest {
         } catch(NumberFormatException bad) { throw partial(); }
     }
 
-    private static String read(HttpURLConnection c,Charset fallback,long expected) throws IOException {
-        if(expected>MAX_RESPONSE) throw new Problem("书源单页超过 8 MiB");
+    private static void readInto(HttpURLConnection c,long expected,ByteArrayOutputStream data,
+                                 int limit,String message) throws IOException {
+        if(expected>limit) throw new Problem(message);
         byte[] buffer=new byte[16384];
-        ByteArrayOutputStream data=new ByteArrayOutputStream();
         try(InputStream in=c.getInputStream()) {
             int n;
             while((n=in.read(buffer))>=0) {
                 check();
-                if(data.size()+n>MAX_RESPONSE) throw new Problem("书源单页超过 8 MiB");
+                if(data.size()+n>limit) throw new Problem(message);
                 data.write(buffer,0,n);
             }
         }
         if(expected>=0 && expected!=data.size()) throw partial();
+    }
+
+    private static String read(HttpURLConnection c,Charset fallback,long expected,boolean review) throws IOException {
+        ByteArrayOutputStream data=new ByteArrayOutputStream();
+        readInto(c,expected,data,review?2*1024*1024:MAX_RESPONSE,review?"评论超过 2 MiB":"书源单页超过 8 MiB");
         byte[] bytes=data.toByteArray();
         String header=c.getContentType();
         Matcher charset=CHARSET.matcher(header==null?"":header);
@@ -359,7 +364,7 @@ final class OnlineRequest {
         check();
         String address=coverUrl("",url);
         if(address.isEmpty()) throw new Problem("封面链接无效或暂不支持");
-        request(c,rule,"",address,"",1,output,null);
+        request(c,rule,null,address,"",1,output,null,null);
     }
 
     static String illustrationUrl(String page,String candidate) {
@@ -373,7 +378,7 @@ final class OnlineRequest {
 
     static void downloadIllustration(Context c,JSONObject rule,String page,String url,File output) throws IOException {
         if(url.isEmpty() || !url.equals(illustrationUrl(page,url))) throw new Problem("插图链接无效");
-        request(c,rule,"",url,"",1,output,page);
+        request(c,rule,null,url,"",1,output,page,null);
     }
 
     private static void copyImage(HttpURLConnection conn,File output,int limit,long expected) throws IOException {
@@ -397,15 +402,35 @@ final class OnlineRequest {
         } finally { temp.delete(); }
     }
 
-    static OnlineRequest get(Context c,JSONObject rule,String base,String link,String keyword,int page)
+    static OnlineRequest get(Context c,JSONObject rule,SourceRule source,String link,String keyword,int page)
             throws IOException {
-        return request(c,rule,base,link,keyword,page,null,null);
+        return request(c,rule,source,link,keyword,page,null,null,null);
     }
 
-    private static OnlineRequest request(Context c,JSONObject rule,String base,String link,String keyword,int page,
-                                         File cover,String imagePage) throws IOException {
+    // Rules have already been expanded by the parser. No source headers,
+    // session, URL options, or further substitution of opaque identifiers.
+    static OnlineRequest review(Context c,JSONObject plan) throws IOException,JSONException {
+        return request(c,new JSONObject(),null,plan.getString("url"),"",1,null,null,plan);
+    }
+
+    private static OnlineRequest request(Context c,JSONObject rule,SourceRule source,String link,String keyword,int page,
+                                         File cover,String imagePage,JSONObject reviewPlan) throws IOException {
+        return request(c,rule,source,link,keyword,page,cover,imagePage,reviewPlan,null);
+    }
+
+    static byte[] reviewIcon(Context c,String url) throws IOException {
+        if(!ReviewEmoji.valid(url)) throw new Problem("无效的表情地址");
+        ByteArrayOutputStream icon=new ByteArrayOutputStream();
+        request(c,new JSONObject(),null,url,"",1,null,null,new JSONObject(),icon);
+        return icon.toByteArray();
+    }
+
+    private static OnlineRequest request(Context c,JSONObject rule,SourceRule source,String link,String keyword,int page,
+                                         File cover,String imagePage,JSONObject reviewPlan,ByteArrayOutputStream icon) throws IOException {
+        boolean review=reviewPlan!=null;
         check();
         try {
+            if(review && OPTIONS.matcher(link).find()) throw new Problem("评论链接不能包含请求选项");
             Link spec=new Link(link,cover!=null);
             JSONObject options=spec.options;
             Transfer transfer=background.get();
@@ -416,16 +441,22 @@ final class OnlineRequest {
             link=spec.address;
             if(options.optBoolean("webView") || options.has("js") || options.has("webJs"))
                 throw new Problem("这个书源需要网页脚本，暂不支持");
-            Charset charset=cover!=null?UTF_8:encoding(options.optString("charset","UTF-8"));
+            Charset charset=review && reviewPlan.optBoolean("legacyHtml")?encoding("GB18030"):
+                    cover!=null?UTF_8:encoding(options.optString("charset","UTF-8"));
             String method=options.optString("method","GET").toUpperCase(Locale.ROOT);
             if(!method.equals("GET") && (cover!=null || !method.equals("POST"))) throw new Problem("暂不支持该请求方式");
-            URL url=target(base,expand(link,keyword,page,charset,false));
+            URL url=target(source==null?"":source.item.url,review?link:expand(link,keyword,page,charset,false));
             Map<String,String> headers=new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
             headers.put("User-Agent","Mozilla/5.0 (Linux; Android) LegadoPlus/1.0");
             // A page may link to an unrelated image host. Never forward any
             // source-specific header to it, even on the very first request.
             String origin=rule.optString("bookSourceUrl","");
-            boolean allowHeaders=cover==null && !preview;
+            if(review && reviewPlan.has("referer")) {
+                String ref=reviewPlan.getString("referer");
+                if(!sameOrigin(url.toString(),ref)) throw new Problem("评论来源不匹配");
+                headers.put("Referer",ref);
+            }
+            boolean allowHeaders=!review && cover==null && !preview;
             if(!allowHeaders && !origin.isEmpty()) {
                 try { allowHeaders=sameOrigin(origin,url.toString()); }
                 catch(IOException nonWebSourceId) { /* A logical source ID has no trusted origin. */ }
@@ -443,16 +474,19 @@ final class OnlineRequest {
             byte[] payload=expand(raw,keyword,page,charset,json).getBytes(charset);
             if(payload.length>1024*1024) throw new Problem("书源请求内容过大");
             Backoff backoff=new Backoff(c);
+            SourceRule eligible=preview || cover!=null?null:source;
+            SourceSessions session=eligible==null?null:SourceSessions.forRequest(c,backoff.owner,eligible,url);
             for(int hop=0;hop<=5;hop++) {
                 check();
                 if(imagePage!=null && !sameOrigin(imagePage,url.toString()))
                     throw new Problem("已跳过跨站插图");
                 backoff.target(url);
                 backoff.admit(c,transfer);
-                destination(c,url);
-                HttpURLConnection conn=(HttpURLConnection)url.openConnection();
-                conn.setConnectTimeout(imagePage==null?9000:3000);
-                conn.setReadTimeout(imagePage==null?12000:4000);
+                URL endpoint=Entry.sourceEndpoint(url);
+                destination(c,endpoint);
+                HttpURLConnection conn=(HttpURLConnection)endpoint.openConnection();
+                conn.setConnectTimeout(imagePage==null && icon==null?9000:3000);
+                conn.setReadTimeout(imagePage==null && icon==null?12000:4000);
                 conn.setUseCaches(false);
                 conn.setInstanceFollowRedirects(false);
                 conn.setRequestMethod(method);
@@ -462,6 +496,7 @@ final class OnlineRequest {
                     // DNS and background scheduling may have let another request receive a 429.
                     backoff.admit(c,transfer);
                     for(Map.Entry<String,String> h:headers.entrySet()) conn.setRequestProperty(h.getKey(),h.getValue());
+                    if(session!=null) session.attach(conn);
                     if(imagePage!=null) {
                         conn.setRequestProperty("Referer",imagePage);
                         conn.setRequestProperty("Accept","image/*");
@@ -475,21 +510,33 @@ final class OnlineRequest {
                         try(OutputStream out=conn.getOutputStream()) { out.write(payload); }
                     }
                     int code=conn.getResponseCode();
+                    if(session!=null) session.receive(conn);
                     if(code==301 || code==302 || code==303 || code==307 || code==308) {
+                        if(icon!=null || review && reviewPlan.has("referer")) throw new Problem("评论接口发生跳转");
                         String location=conn.getHeaderField("Location");
                         if(location==null) break;
                         URL next=target(url.toString(),location);
                         if(code==303 || code==301 || code==302) method="GET";
                         if(!sameOrigin(url.toString(),next.toString())) {
+                            if(review) throw new Problem("已停止跨站评论跳转");
                             if(method.equals("POST")) throw new Problem("书源要求跨站提交，已停止访问");
                             headers.clear();
+                            session=null;
+                            eligible=null;
+                        } else {
+                            Problem login=SourceSessions.challenge(c,backoff.owner,eligible,url,next);
+                            if(login!=null) {
+                                if(transfer!=null) transfer.refusal=login;
+                                throw login;
+                            }
                         }
                         url=next;
                         continue;
                     }
                     if(code==429) throw backoff.received(conn,transfer);
                     if(code==401 || code==403) {
-                        Problem refusal=new Problem("书源要求登录或拒绝访问");
+                        Problem refusal=code==401?SourceSessions.challenge(c,backoff.owner,eligible,url,null):null;
+                        if(refusal==null) refusal=new Problem("书源要求登录或拒绝访问");
                         if(transfer!=null) transfer.refusal=refusal;
                         throw refusal;
                     }
@@ -498,13 +545,18 @@ final class OnlineRequest {
                         throw new Problem("书源请求失败（HTTP "+code+"）");
                     }
                     long expected=expectedBytes(conn,code,headers.get("Range"));
+                    if(icon!=null) {
+                        if(code!=200) throw partial();
+                        readInto(conn,expected,icon,64*1024,"表情图片过大");
+                        return null;
+                    }
                     if(cover!=null) {
                         if(code!=200 && code!=206) throw new Problem("图片未下载完整");
                         copyImage(conn,cover,imagePage==null?MAX_RESPONSE:OnlineArt.IMAGE_BYTES,expected);
                         if(transfer!=null) transfer.outages=0;
                         return null;
                     }
-                    OnlineRequest result=new OnlineRequest(url.toString(),read(conn,charset,expected));
+                    OnlineRequest result=new OnlineRequest(url.toString(),read(conn,charset,expected,review));
                     if(transfer!=null) transfer.outages=0;
                     return result;
                 } catch(Problem | OnlineArt.TooLarge expected) { throw expected; }

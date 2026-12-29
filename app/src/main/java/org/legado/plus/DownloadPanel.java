@@ -42,7 +42,7 @@ final class DownloadPanel extends Dialog {
     }
 
     private DownloadPanel(Page owner,Book selected,int chapter) {
-        super(owner,android.R.style.Theme_Material_Light_Dialog_NoActionBar);
+        super(owner,Page.dialogTheme);
         p=owner;
         book=selected;
         current=chapter;
@@ -181,7 +181,7 @@ final class DownloadPanel extends Dialog {
                     last=Integer.parseInt(end.getText().toString())-1;
                 } catch(NumberFormatException e) { first=-1; }
                 if(first<0 || first>last || last>=book.count) {
-                    summary.setTextColor(0xffa4421f);
+                    summary.setTextColor(Page.ERROR);
                     summary.setText("请输入有效的起止章节，范围为 1 到 "+book.count);
                     return;
                 }
@@ -265,11 +265,33 @@ final class DownloadPanel extends Dialog {
         }
     }
 
+    static void resumeWithLogin(Page p,Book book,Task task,boolean fromContents) {
+        OfflineQueue.Challenge challenge=OfflineQueue.get(p).challenge(task);
+        if(challenge==null) {
+            p.message("下载任务已变化，请重试");
+            return;
+        }
+        SourceSessions.LoginRequired login=challenge.login();
+        Resume action=new Resume(task,book==null?null:book.id,challenge.catalog(),fromContents);
+        p.loginThen(login,ok->action.resume(p,login,ok),action);
+    }
+
+    record Resume(Task task,String selected,String catalog,boolean fromContents) implements Page.LoginAction {
+        public void resume(Page host,SourceSessions.LoginRequired login,boolean ok) {
+            if(ok && !OfflineQueue.get(host).resumeAfterLogin(task,login,catalog))
+                host.message("下载任务已变化，请重试");
+            if(host instanceof HomeActivity home) {
+                Book current=selected==null?null:new Books(home).local(selected);
+                home.downloads(current!=null && current.online!=null?current:null);
+            } else if(host instanceof BookActivity reader) reader.restoreDownloads(selected,fromContents);
+        }
+    }
+
     private final class TaskRow {
         final LinearLayout container=p.column(), card=p.column(), actions=p.row();
         final TextView name=p.line("",16,INK,true), state=p.line("",13,GREEN,true),
                 source=p.line("",13,SUB,false), counts=p.line("",13,SUB,false), percent=p.line("",14,GREEN,true),
-                warning=p.label("",13,0xffa4421f,false);
+                warning=p.label("",13,Page.ERROR,false);
         final ProgressBar progress=new ProgressBar(p,null,android.R.attr.progressBarStyleHorizontal);
         TaskRow() {
             container.setTag(this);
@@ -313,17 +335,18 @@ final class DownloadPanel extends Dialog {
             name.setText(t.title);
             source.setText(t.sourceName);
             source.setVisibility(source.length()==0?View.GONE:View.VISIBLE);
+            boolean locked=!t.loginVersion.isEmpty();
             boolean repair="failed".equals(t.state) && t.done==t.total && t.missing>0;
             String label=switch(t.state) {
                 case "queued" -> "等待下载";
                 case "running" -> "下载中";
                 case "paused" -> "已暂停";
-                case "failed" -> repair?"待补图":"未完成";
+                case "failed" -> locked?"等待登录":repair?"待补图":"未完成";
                 case "cancelled" -> "已取消";
                 default -> "已完成";
             };
             state.setText(label);
-            state.setTextColor("failed".equals(t.state)?0xffa4421f:GREEN);
+            state.setTextColor("failed".equals(t.state)?Page.ERROR:GREEN);
             String scope=t.updates?"未读新章":t.artwork?"图文修复":span(t.first,t.last)+"   ·   正文";
             counts.setText(t.total==0?"当前没有未读新章":scope+" "+t.done+" / "+t.total+" 章");
             percent.setText(t.total==0?"":t.done==t.total && !"done".equals(t.state)
@@ -335,12 +358,12 @@ final class DownloadPanel extends Dialog {
             if(!t.error.isEmpty()) info+=(info.isEmpty()?"":repair?" · ":"\n")+t.error;
             boolean finished="done".equals(t.state) || "cancelled".equals(t.state);
             if(finished) info="清除记录会保留书籍和已下载章节";
-            warning.setTextColor(finished?SUB:0xffa4421f);
+            warning.setTextColor(finished?SUB:Page.ERROR);
             warning.setText(info);
             warning.setVisibility(info.isEmpty()?View.GONE:View.VISIBLE);
-            if(label.equals(lastState) && t.id.equals(lastId)) return;
+            if(label.equals(lastState) && t.key.equals(lastId)) return;
             lastState=label;
-            lastId=t.id;
+            lastId=t.key;
             actions.removeAllViews();
             if("done".equals(t.state) || "cancelled".equals(t.state)) {
                 button(t,"清除记录",false,()->queue.removeTask(t.id));
@@ -348,7 +371,8 @@ final class DownloadPanel extends Dialog {
             } else if("failed".equals(t.state)) {
                 button(t,"清除记录",false,()->queue.removeTask(t.id));
                 if(!t.updates) button(t,"更换范围",false,()->replaceRange(t));
-                button(t,repair && !t.updates?"补图":"重试",true,()->queue.resume(t.id));
+                button(t,repair && !t.updates?"补图":"重试",!locked,()->queue.resume(t.id));
+                if(locked) button(t,"登录续传",true,()->resumeWithLogin(p,book,t,false));
             } else {
                 button(t,"取消下载",false,()->queue.cancel(t.id));
                 if("paused".equals(t.state)) button(t,"继续",true,()->queue.resume(t.id));

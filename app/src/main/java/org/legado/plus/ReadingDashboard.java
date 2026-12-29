@@ -28,7 +28,8 @@ import static org.legado.plus.Page.*;
 /** Uses a single local + peer snapshot. Never writes displayed totals back to WebDAV. */
 final class ReadingDashboard {
     private static final String[] WEEK={"一","二","三","四","五","六","日"};
-    private static final int[] SHADES={0xffedf0ec,0xffc9e2d1,0xff89c0a5,0xff438a72,GREEN};
+    private final int[] shades={SOFT,AppAppearance.mix(SOFT,GREEN,.22f),
+            AppAppearance.mix(SOFT,GREEN,.48f),AppAppearance.mix(SOFT,GREEN,.75f),GREEN};
     private final Page p;
     private final LinearLayout screen;
     private final int pad;
@@ -246,7 +247,7 @@ final class ReadingDashboard {
             track.setBackground(p.fill(SOFT,4));
             track.setWeightSum(1);
             View bar=new View(p);
-            bar.setBackground(p.fill(i==0?GREEN:SHADES[3],4));
+            bar.setBackground(p.fill(i==0?GREEN:shades[3],4));
             p.add(track,bar,0,FULL,(float)rank.seconds/longest);
             item.addView(track,FULL,p.dp(7));
             p.add(row,item,0,AUTO,1);
@@ -377,7 +378,7 @@ final class ReadingDashboard {
                 for(int i=0;i<5;i++) {
                     if(i>0) p.gap(legend,7);
                     View swatch=new View(p);
-                    swatch.setBackground(p.fill(SHADES[i],2));
+                    swatch.setBackground(p.fill(shades[i],2));
                     legend.addView(swatch,p.dp(9),p.dp(9));
                     p.gap(legend,3);
                     legend.addView(p.label(names[i],11,SUB,false));
@@ -481,7 +482,7 @@ final class ReadingDashboard {
                 }
                 long value=active?values[index]:0;
                 int level=value>=3600?4:value>=1800?3:value>=600?2:value>0?1:0;
-                paint.setColor(active?SHADES[level]:PAPER);
+                paint.setColor(active?shades[level]:PAPER);
                 canvas.drawRoundRect(x+gap,y+gap,x+pitch-gap,y+pitch-gap,radius,radius,paint);
                 if(index==selected) {
                     paint.setStyle(Paint.Style.STROKE);
@@ -517,7 +518,7 @@ final class ReadingDashboard {
                 float x=axis+(i+.5f)*width;
                 if(values[i]>0) {
                     float h=Math.max(p.dp(2),(float)(values[i]/(3.0*tick*unit)*height));
-                    paint.setColor(i==selected?GREEN:SHADES[2]);
+                    paint.setColor(i==selected?GREEN:shades[2]);
                     canvas.drawRoundRect(x-half,bottom-h,x+half,bottom,p.dp(3),p.dp(3),paint);
                 }
                 if(range==1 && i!=0 && (i+1)%5!=0) continue;

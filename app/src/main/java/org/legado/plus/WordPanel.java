@@ -47,7 +47,7 @@ final class WordPanel {
     WordPanel(Page page,State state,Runnable done) {
         this.p=page;
         this.state=state;
-        dialog=new Dialog(p,android.R.style.Theme_Material_Light_Dialog_NoActionBar);
+        dialog=new Dialog(p,Page.dialogTheme);
         dialog.getWindow().setBackgroundDrawable(p.fill(PAPER,22));
         LinearLayout root=p.column();
         root.setPadding(p.dp(20),p.dp(19),p.dp(20),p.dp(16));
@@ -60,7 +60,8 @@ final class WordPanel {
         root.addView(actions);
         dialog.setContentView(root);
         dialog.setOnDismissListener(d->{ if(!closed) { closed=true;done.run(); } });
-        dialog.show();
+        if(p instanceof BookActivity) ReaderDisplay.show(dialog);
+        else dialog.show();
         int width=Math.min(p.dp(490),p.getWindow().getDecorView().getWidth()-p.dp(32));
         dialog.getWindow().setLayout(width>0?width:FULL,AUTO);
         bind(null);

@@ -155,7 +155,7 @@ public final class UpdateActivity extends Page {
         } else if(s.state==State.ERROR||s.state==State.READY) {
             gap(card,10);
             card.addView(label(s.state==State.ERROR?s.error:"文件和应用签名已校验。请在系统安装界面确认更新。",14,
-                    s.state==State.ERROR?0xff993921:SUB,false));
+                    s.state==State.ERROR?Page.ERROR:SUB,false));
         }
         gap(card,18);
         TextView primary=switch(s.state) {

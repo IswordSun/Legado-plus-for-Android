@@ -310,3 +310,218 @@ fn text_only_rules_recover_unique_footnotes_but_not_navigation() {
         .get("references")
         .is_none());
 }
+
+#[test]
+fn source_review_labels_use_kindle_selectors() {
+    let chapter = json!({"chapterReviewUrl":"/comments","contentRule":"$.text"});
+    let both = json!({"chapterReviewUrl":"/comments","contentRule":"$.text",
+        "reviewSummaryUrl":"summary","summaryListRule":"$.counts","summaryMap":true,
+        "paragraphReviewUrl":"reply/{{paraIndex}}","detailListRule":"$.rows[*]","detailContentRule":"$.content"});
+    let invalid = json!({"chapterReviewUrl":"<js>fetch()</js>","contentRule":"$.text"});
+    let raw = json!([
+        ["https://m.jjwxc.net", null],
+        ["https://m.jjwxc.net.example.org", null],
+        ["https://novel.example",chapter.to_string()],
+        ["https://novel.example",both],
+        ["https://novel.example",invalid],
+        ["https://novel.example",{"enabled":false,"contentRule":"$.text","chapterReviewUrl":"/c"}],
+    ]);
+    assert_eq!(parse("reviewFlags", &raw.to_string(), "", "").unwrap()["flags"],
+        json!([["paragraphReview","chapterReview"],[],["chapterReview"],["paragraphReview","chapterReview"],[],[]]));
+}
+
+#[test]
+fn review_link_stays_on_site_and_is_followed_once() {
+    let spec = json!(["https://book.test", {
+        "chapterReviewUrl":"/c/{{chapterId}}","reviewLinkRule":"@css:a@href",
+        "reviewList":"@css:article","contentRule":"@css:p@text"
+    }]).to_string();
+    let mut q = json!({"url":"https://book.test/c/23","chapter":"https://book.test/story?chapterId=23",
+        "book":"https://book.test/a","page":1,"paragraph":0});
+    assert_eq!(parse("reviewPlan", &spec, &q.to_string(), "").unwrap()["url"], q["url"]);
+    let link = "<a href='/new'>查看</a><article><p>甲<br>乙</p></article>";
+    let page = |q: &Value, text| parse("reviewPage", &spec, &q.to_string(), text);
+    assert!(page(&q, "<a href='//other.test/'>").is_err());
+    assert_eq!(page(&q, link).unwrap()["url"], "https://book.test/new");
+    q["followed"] = true.into();
+    assert_eq!(page(&q, link).unwrap()["items"][0]["body"], "甲\n乙");
+}
+
+#[test]
+fn review_marks_verify_the_text_and_keep_nonempty_line_numbers() {
+    let spec = json!(["https://book.test", {
+        "reviewSummaryUrl":"/counts","summaryListRule":"$.counts","summaryMap":true,
+        "summaryParagraphsRule":"$.texts","paragraphReviewUrl":"reply/{{paraIndex}}",
+        "detailListRule":"$.rows[*]","detailContentRule":"$.content"
+    }]).to_string();
+    let q = json!({"chapter":"https://book.test/1","book":"https://book.test/a","page":1,
+        "paragraph":0,"summary":true,"body":"海风\n \n灯塔"}).to_string();
+    let page = |body| parse("reviewPage", &spec, &q, body);
+    assert!(page(r#"{"texts":["海风","汽笛"],"counts":{"1":2}}"#).is_err());
+    let result = page(r#"{"texts":["海风","灯 塔"],"counts":{"2":3,"0":4,"3":5}}"#).unwrap();
+    assert_eq!(result["marks"], json!([{"paragraph":2,"data":"2","count":3,"text":"灯塔","end":7}]));
+}
+
+#[test]
+fn review_anchors_count_utf16_without_matching_repeated_excerpts() {
+    let spec = json!(["https://book.test", {
+        "reviewSummaryUrl":"/counts","summaryListRule":"$.counts","summaryMap":true,
+        "paragraphReviewUrl":"reply/{{paraIndex}}","detailListRule":"$.rows[*]",
+        "detailContentRule":"$.content"
+    }]).to_string();
+    let q = json!({"chapter":"https://book.test/1","book":"https://book.test/a","page":1,
+        "paragraph":0,"summary":true,"body":"　🌊灯 \r\n \n　🌊灯\t\n远处𠮷"}).to_string();
+    let result = parse("reviewPage",&spec,&q,r#"{"counts":{"1":3,"2":4,"3":1}}"#).unwrap();
+    let marks = &result["marks"];
+    assert_eq!(marks[0]["end"],4);
+    assert_eq!(marks[1]["end"],13);
+    assert_eq!(marks[2]["end"],19);
+}
+
+#[test]
+fn review_public_reader_excludes_device_authorization() {
+    let spec = json!(["https://book.test", {"chapterReviewUrl":"/talk", "contentRule":"$.content",
+        "deviceOrigin":"https://auth.test"}]).to_string();
+    assert_eq!(parse("reviewPlan", &spec, "", "").unwrap()["flags"], 0);
+    let batch = format!("[{spec}]");
+    assert_eq!(parse("reviewFlags", &batch, "", "").unwrap()["flags"], json!([[]]));
+}
+
+#[test]
+fn jinjiang_embedded_replies_are_scoped_and_do_not_execute_script() {
+    let spec = r#"["https://m.jjwxc.net",null]"#;
+    let q = json!({"book":"https://m.jjwxc.net/book2/72","chapter":"https://m.jjwxc.net/book2/72/3",
+        "page":1,"paragraph":0});
+    let row = json!({"novelid":"72","chapterid":3,"commentid":"5","replyid":1,"commentauthor":"小舟",
+        "commentbody":"甲, ]);<br><img src='https://bad.invalid/a' title='星星'>","ip":"private"});
+    let mut rows = vec![row.clone(), row.clone()];
+    for key in ["novelid","chapterid","commentid"] {
+        let mut wrong = row.clone();
+        wrong[key] = 99.into();
+        wrong["replyid"] = 2.into();
+        rows.push(wrong);
+    }
+    let page = |args:&str| {
+        let html = format!("<div id='comments_72'><div data-commentid='5'><div class='readbody'>\
+            <img alt='[月亮]'></div><div class='replycontent'><script>{args}</script></div></div></div>");
+        parse("reviewPage",spec,&q.to_string(),&html).unwrap()["items"][0].clone()
+    };
+    let script = format!("document.write(showReplyList({}, 'reply_5', '32', '0', 1));",json!(rows));
+    let item=page(&script);
+    assert_eq!(item["body"],"[月亮]");
+    assert_eq!(item["inlineReplies"].as_array().unwrap().len(),1);
+    assert_eq!(item["replies"],32);
+    assert_eq!(item["replyTo"]["thread"]["initial"],5);
+    assert_eq!(item["inlineReplies"][0]["body"],"甲, ]);\n[星星]");
+    assert!(!item.to_string().contains("private"));
+    assert!(!item.to_string().contains("invalid"));
+    assert_eq!(page(&script.replace("reply_5","reply_6"))["replies"],0);
+    assert_eq!(page("document.write(showReplyList(eval(foo())))")["replies"],0);
+}
+
+#[test]
+fn jinjiang_chapter_thread_continues_after_inline_rows_and_stops_at_total() {
+    let spec = r#"["https://m.jjwxc.net",null]"#;
+    let mut q = json!({"book":"https://m.jjwxc.net/book2/72","chapter":"https://m.jjwxc.net/book2/72/3",
+        "page":4,"paragraph":0});
+    let row = |n| json!({"novelid":72,"chapterid":"3","commentid":"5","replyid":n,
+        "commentauthor":"小舟","commentbody":format!("楼层 {n}")});
+    let html = format!("<span id='comment_default_reply_limit' data-limit='2'></span>\
+        <div id='comments_72'><div data-commentid='5'><div class='readbody'>主评</div>\
+        <div class='replycontent'><script>document.write(showReplyList({},'reply_5','5','0',1));\
+        </script></div></div></div>",json!([row(1),row(2)]));
+    let first = parse("reviewPage",spec,&q.to_string(),&html).unwrap();
+    assert_eq!(first["items"][0]["more"],true);
+    q["reply"]=first["items"][0]["replyTo"].clone();
+    let plan=|q:&Value| parse("reviewPlan",spec,&q.to_string(),"");
+    let page=|q:&Value,rows:Value| parse("reviewPage",spec,&q.to_string(),
+        &json!({"code":200,"data":{"reply_list":rows}}).to_string());
+    q["page"]=2.into();
+    let next=plan(&q).unwrap();
+    assert_eq!(next["url"],"https://www.jjwxc.net/app.jjwxc/Pc/Comment/getCommentAndReplyList?novelid=72&chapterid=3&commentid=5&offset=2&limit=2");
+    assert_eq!(next["referer"],"https://www.jjwxc.net/comment.php?novelid=72&chapterid=3&page=4");
+    let second=page(&q,json!([row(3),row(4)])).unwrap();
+    assert_eq!(second["items"][1]["body"],"楼层 4");
+    assert_eq!(second["more"],true);
+    let mut unrelated=row(4);
+    unrelated["commentid"]=15.into();
+    assert!(page(&q,json!([unrelated])).is_err());
+    assert!(page(&q,json!([row(3),row(4),row(5)])).is_err());
+    assert!(page(&q,Value::Null).is_err());
+    q["page"]=3.into();
+    assert!(plan(&q).unwrap()["url"].as_str().unwrap().ends_with("offset=4&limit=2"));
+    assert_eq!(page(&q,json!([row(5)])).unwrap()["more"],false);
+    assert_eq!(page(&q,json!([])).unwrap()["more"],false);
+    for n in [1,4,100000] {
+        q["page"]=n.into();
+        assert!(plan(&q).is_err());
+    }
+    q["page"]=2.into();
+    q["chapter"]="https://m.jjwxc.net/book2/72/4".into();
+    assert!(plan(&q).is_err());
+    q["chapter"]="https://m.jjwxc.net/book2/72/3".into();
+    q["paragraph"]=2.into();
+    assert!(plan(&q).is_err());
+    q["paragraph"]=0.into();
+    q["reply"]["thread"]["limit"]=500.into();
+    assert!(plan(&q).is_err());
+}
+
+#[test]
+fn jinjiang_reviews_use_only_exact_hosts_and_matching_novel_ids() {
+    let spec = r#"["https://m.jjwxc.net",null]"#;
+    let mut q = json!({"book":"https://m.jjwxc.net/book2/72", "page":2, "paragraph":0,
+        "chapter":"https://www.jjwxc.net/onebook.php?chapterid=3&novelid=72"});
+    let plan = |q: &Value| parse("reviewPlan", spec, &q.to_string(), "");
+    let url = "https://www.jjwxc.net/comment.php?novelid=72&chapterid=3&page=2";
+    assert_eq!(plan(&q).unwrap()["url"], url);
+    q["chapter"] = "https://m.jjwxc.net/book2/72/3".into();
+    assert_eq!(plan(&q).unwrap()["url"], url);
+    for bad in ["https://m.jjwxc.net/book2/71/3", "https://m.jjwxc.net/book2/72/0",
+        "https://m.jjwxc.net/book2/72", "https://m.jjwxc.net.example.com/book2/72/3",
+        "https://www.jjwxc.net/onebook.php?novelid=72&chapterid=1&chapterid=3",
+        "https://user@m.jjwxc.net/book2/72/3", "https://m.jjwxc.net:8000/book2/72/3"] {
+        q["chapter"]=bad.into();
+        assert!(plan(&q).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn jinjiang_review_alignment_rejects_partial_or_mismatched_chapters() {
+    let spec = r#"["https://www.jjwxc.net",null]"#;
+    let mut q = json!({"book":"https://m.jjwxc.net/book2/72","chapter":"https://m.jjwxc.net/book2/72/3",
+        "page":1,"paragraph":0,"summary":true,"body":"海风\n\n一盏灯"});
+    let page = |q:&Value, text:&str| parse("reviewPage",spec,&q.to_string(),text);
+    assert!(page(&q, r#"{"code":403,"data":[]}"#).is_err());
+    let empty = page(&q, r#"{"code":200,"data":[]}"#).unwrap();
+    assert_eq!(empty, json!({"marks":[]}));
+    let next = page(&q, r#"{"code":200,"data":[{"paragraph_id":2,"comment_total":"5"}]}"#).unwrap();
+    q["counts"]=next["counts"].clone();
+    q["followed"]=true.into();
+    let doc = |s:&str| format!("<div id='paragraph_comment_content'>{s}</div>");
+    let ok = page(&q,&doc("海 风<br><br>一<b>盏</b>灯")).unwrap();
+    assert_eq!(ok["marks"], json!([{"paragraph":2,"data":"2","count":5,"text":"一盏灯","end":7}]));
+    for text in ["海风", "海风<br>另一段", "海风<br>一盏灯<br>多一段"] {
+        assert!(page(&q,&doc(text)).is_err());
+    }
+}
+
+#[test]
+fn jinjiang_reviews_ignore_other_paragraphs_and_scope_reply_pages() {
+    let spec = r#"["https://m.jjwxc.net",null]"#;
+    let mut q = json!({"book":"https://m.jjwxc.net/book2/72","chapter":"https://m.jjwxc.net/book2/72/3",
+        "page":1,"paragraph":2});
+    let response = json!({"code":200,"data":{"commentList":[
+        {"paragraph_id":1,"commentBody":"错段"},
+        {"paragraph_id":2,"commentId":"31","replyTotal":"12","commentBody":"甲&lt;br&gt;乙"}
+    ],"commentTotal":2}});
+    let result = parse("reviewPage",spec,&q.to_string(),&response.to_string()).unwrap();
+    assert_eq!(result["items"].as_array().unwrap().len(),1);
+    assert_eq!(result["items"][0]["body"],"甲\n乙");
+    q["reply"]=result["items"][0]["replyTo"].clone();
+    q["page"]=2.into();
+    let plan = parse("reviewPlan",spec,&q.to_string(),"").unwrap();
+    assert!(plan["url"].as_str().unwrap().contains("&commentid=31&offset=10&limit=10"));
+    q["paragraph"]=3.into();
+    assert!(parse("reviewPlan",spec,&q.to_string(),"").is_err());
+}

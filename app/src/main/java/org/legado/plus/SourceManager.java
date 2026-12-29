@@ -29,9 +29,11 @@ import static org.legado.plus.Page.*;
 
 /** Source management in Discover. Only explicit confirmation commits import previews. */
 final class SourceManager {
-    private static final int PICK=41, RED=0xffa5372e, EDIT_LIMIT=128*1024;
+    private static final int LOGIN=42, PICK=41, EDIT_LIMIT=128*1024;
     private static final String[] FILTERS={"全部","已启用","已停用"};
-    private enum Mode { LIST, DETAIL, INFO, GROUP, EDIT, PASTE, PREVIEW }
+    // The indices are the paragraph/chapter bits shared with ReaderReviews.
+    private static final String[] REVIEW_FILTERS={"不限评论","含段评","含章评","段评和章评都有"};
+    private enum Mode { LIST, DETAIL, INFO, GROUP, EDIT, FIELD, PASTE, PREVIEW }
 
     // Rotation may retain text and the exact snapshot being edited. Never parcel
     // source URLs, JSON or file contents into Android's activity state.
@@ -39,18 +41,21 @@ final class SourceManager {
         final String account;
         Sources sources;
         List<Item> items=Collections.emptyList();
+        Map<String,Integer> reviews=Collections.emptyMap();
         Sources.Preview preview;
         Mode mode=Mode.LIST;
-        int filter,first,offset;
+        int filter,reviewMask,first,offset;
         String query="",group;
+        OnlineSearch.Draft search;
         Item target;
+        SourceRule.Field field;
         boolean selecting;
         final Set<String> selected=new LinkedHashSet<>();
         String original="",draft="",tags="";
         State(String id) { account=id; }
     }
 
-    private final Page p;
+    private final HomeActivity p;
     private final int pad;
     private final LinearLayout screen,content;
     private final ProgressBar progress;
@@ -65,7 +70,7 @@ final class SourceManager {
     private TextView count,all;
     private final TextView[] filters=new TextView[FILTERS.length];
 
-    SourceManager(Page page,Bundle saved) {
+    SourceManager(HomeActivity page,Bundle saved) {
         p=page;
         pad=p.dp(p.getResources().getConfiguration().screenWidthDp<360?14:20);
         String account=DavAccount.get(p).id;
@@ -88,6 +93,8 @@ final class SourceManager {
     }
 
     Bundle save() { return new Bundle(); }
+    void fromSearch(OnlineSearch.Draft draft) { state.search=draft; }
+    OnlineSearch.Draft searchDraft() { return state.search; }
     Object retain() {
         if(writing) return null;
         remember();
@@ -162,9 +169,11 @@ final class SourceManager {
     private static final class Catalog {
         final Sources sources;
         final List<Item> items;
+        final Map<String,Integer> reviews;
         Catalog(Page page,State previous) throws Exception {
             sources=Sources.load(page);
             items=sources==previous.sources?previous.items:sources.items();
+            reviews=sources==previous.sources?previous.reviews:SourceReviews.collect(page,sources);
         }
     }
     private void reload() {
@@ -173,6 +182,7 @@ final class SourceManager {
             boolean redraw=state.sources!=fresh.sources || list==null || sharedAtRender!=shared();
             state.sources=fresh.sources;
             state.items=fresh.items;
+            state.reviews=fresh.reviews;
             if(redraw) render();
             if(pending!=null) openFile();
         });
@@ -191,11 +201,12 @@ final class SourceManager {
         },fresh->{
             state.sources=fresh.sources;
             state.items=fresh.items;
+            state.reviews=fresh.reviews;
             Item target=state.target;
             if(state.preview!=null) {
                 state.query="";
                 state.group=null;
-                state.filter=state.first=state.offset=0;
+                state.filter=state.reviewMask=state.first=state.offset=0;
             }
             state.target=null;
             if(stay && target!=null) for(Item item:fresh.items)
@@ -258,6 +269,7 @@ final class SourceManager {
             case DETAIL: details(); break;
             case GROUP: case INFO: metadata(); break;
             case PASTE: case EDIT: editor(); break;
+            case FIELD: fieldEditor(); break;
             case PREVIEW: preview(); break;
         }
     }
@@ -307,7 +319,7 @@ final class SourceManager {
             row.addView(all);
             content.addView(row);
         } else {
-            LinearLayout row=top("书源管理","返回发现");
+            LinearLayout row=top("书源管理",state.search==null?"返回发现":"返回在线搜书");
             if(!items.isEmpty()) {
                 row.addView(link("多选",()->select(null)));
                 p.tool(row,"plus","导入书源",this::choose);
@@ -377,6 +389,21 @@ final class SourceManager {
         TextView reset=link("清除",()->{ input.setText("");hideKeyboard(); });
         reset.setVisibility(state.query.isEmpty()?View.GONE:View.VISIBLE);
         row.addView(reset);
+        if(!state.reviews.isEmpty() || state.reviewMask!=0) {
+            View divider=new View(p);
+            divider.setBackgroundColor(Page.LINE);
+            row.addView(divider,Math.max(1,p.dp(.6f)),p.dp(20));
+            LinearLayout reviews=p.row();
+            reviews.setGravity(Gravity.CENTER);
+            reviews.setPadding(p.dp(10),0,p.dp(10),0);
+            reviews.addView(new Glyph(p,"filter",GREEN,16),p.dp(18),p.dp(48));
+            p.gap(reviews,3);
+            String label=state.reviewMask==0?"评论":state.reviewMask==3?"段评+章评":REVIEW_FILTERS[state.reviewMask];
+            reviews.addView(p.line(label,13,GREEN,true));
+            p.action(reviews,"筛选评论",this::reviewFilter);
+            reviews.setSelected(state.reviewMask!=0);
+            row.addView(reviews);
+        }
         input.addTextChangedListener(new TextWatcher() {
             public void beforeTextChanged(CharSequence s,int start,int count,int after) {}
             public void onTextChanged(CharSequence s,int start,int before,int count) {}
@@ -405,6 +432,19 @@ final class SourceManager {
         content.addView(bar);
         p.rule(content);
     }
+    private void reviewFilter() {
+        if(busy) return;
+        hideKeyboard();
+        new AlertDialog.Builder(p).setTitle("按评论类型筛选")
+                .setSingleChoiceItems(REVIEW_FILTERS,state.reviewMask,(d,mask)->{
+                    d.dismiss();
+                    if(mask==state.reviewMask) return;
+                    state.reviewMask=mask;
+                    state.first=state.offset=0;
+                    render();
+                }).setNegativeButton("取消",null).show();
+    }
+
     private static List<String> tags(Item item) {
         List<String> names=new ArrayList<>();
         for(String s:item.group.split("[,，]")) if(!s.trim().isEmpty()) names.add(s.trim());
@@ -433,13 +473,13 @@ final class SourceManager {
         String q=state.query.trim().toLowerCase(Locale.ROOT);
         for(Item item:state.items) {
             if(state.filter!=0 && item.enabled!=(state.filter==1)) continue;
+            if(state.reviewMask!=0 && (state.reviews.getOrDefault(item.url,0)&state.reviewMask)!=state.reviewMask)
+                continue;
             if(state.group!=null) {
                 List<String> tags=tags(item);
                 if(state.group.isEmpty()?!tags.isEmpty():!tags.contains(state.group)) continue;
             }
-            if(!q.isEmpty() && !item.name.toLowerCase(Locale.ROOT).contains(q)
-                    && !item.url.toLowerCase(Locale.ROOT).contains(q)
-                    && !item.group.toLowerCase(Locale.ROOT).contains(q)) continue;
+            if(!item.matches(q)) continue;
             matches.add(item);
         }
         if(state.selecting) selection();
@@ -455,7 +495,7 @@ final class SourceManager {
         if(changed) state.first=state.offset=0;
         list.setSelectionFromTop(Math.min(state.first,Math.max(matches.size()-1,0)),state.offset);
     }
-    private static String site(Item item) {
+    static String site(Item item) {
         Uri u=Uri.parse(item.url);
         String site=u.getHost();
         if(site==null) return item.url.split("[?#]",2)[0];
@@ -478,8 +518,50 @@ final class SourceManager {
             return row;
         }
     }
+    private void login(Item item) {
+        if(busy || state.selecting) return;
+        if(!item.enabled) { p.message("请先启用书源");return; }
+        hideKeyboard();
+        remember();
+        SourceRule rule=state.sources.rules.get(item.url);
+        try { SourceSessions.address(p,rule); }
+        catch(Online.Problem unsupported) {
+            new AlertDialog.Builder(p).setTitle("此书源暂不支持本机登录")
+                    .setMessage(unsupported.getMessage()).setPositiveButton("知道了",null).show();
+            return;
+        }
+        Runnable open=()->p.startActivityForResult(new Intent(p,SourceLoginActivity.class)
+                .putExtra("url",item.url).putExtra("account",state.account)
+                .putExtra("version",rule.version),LOGIN);
+        if(!SourceSessions.saved(p,state.account,item)) { open.run(); return; }
+        new AlertDialog.Builder(p).setTitle("本机登录")
+                .setMessage("手机已保存「"+item.name+"」的登录状态。清除后仍可阅读已下载的章节。")
+                .setPositiveButton("重新登录",(d,w)->open.run())
+                .setNegativeButton("取消",null)
+                .setNeutralButton("清除本机登录",(d,w)->{
+                    SourceSessions.clear(p,state.account,rule);
+                    render();
+                    p.message("已清除本机登录");
+                }).show();
+    }
+
+    private void helpKindle(Item item) {
+        if(busy || !item.enabled) return;
+        p.startActivityForResult(new Intent(p,org.legado.companion.MainActivity.class)
+                .setAction("org.legado.plus.SOURCE_LOGIN")
+                .putExtra("sourceCaption",item.name).putExtra("loginHost",item.loginHost),LOGIN);
+    }
+
+    private TextView badge(String title) {
+        TextView label=p.line(title,11,GREEN,true);
+        label.setGravity(Gravity.CENTER);
+        label.setPadding(p.dp(6),p.dp(1),p.dp(6),p.dp(1));
+        label.setBackground(p.fill(SOFT,6));
+        return label;
+    }
+
     private final class Row extends LinearLayout {
-        final TextView initial,title,sub,kind;
+        final TextView initial,title,sub,kind,login,paragraph,chapter;
         final Switch toggle;
         final CheckBox check;
         Item item;
@@ -497,9 +579,20 @@ final class SourceManager {
             sub=p.line("",13,SUB,false);
             text.addView(title,FULL,AUTO);
             p.gap(text,4);
-            text.addView(sub,FULL,AUTO);
+            LinearLayout meta=p.row();
+            paragraph=badge("段评");
+            chapter=badge("章评");
+            for(TextView badge:new TextView[]{paragraph,chapter}) {
+                LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(AUTO,AUTO);
+                params.rightMargin=p.dp(4);
+                meta.addView(badge,params);
+            }
+            p.add(meta,sub,0,AUTO,1);
+            text.addView(meta,FULL,AUTO);
             p.add(info,text,0,AUTO,1);
             p.add(row,info,0,AUTO,1);
+            login=link("登录",()->login(item));
+            row.addView(login);
             toggle=new Switch(p);
             toggle.setMinHeight(p.dp(48));
             toggle.setMinWidth(p.dp(48));
@@ -547,6 +640,14 @@ final class SourceManager {
             check.setVisibility(state.selecting?VISIBLE:GONE);
             check.setChecked(state.selected.contains(value.url));
             getChildAt(0).setSelected(check.isChecked());
+            int reviews=preview?0:state.reviews.getOrDefault(item.url,0);
+            paragraph.setVisibility((reviews&SourceReviews.PARAGRAPH)!=0?VISIBLE:GONE);
+            chapter.setVisibility((reviews&SourceReviews.CHAPTER)!=0?VISIBLE:GONE);
+            boolean showLogin=!preview && !state.selecting && item.enabled && item.loginHost!=null;
+            login.setVisibility(showLogin?VISIBLE:GONE);
+            boolean saved=showLogin && SourceSessions.saved(p,state.account,item);
+            login.setText(saved?"管理登录":"登录");
+            login.setContentDescription((saved?"管理登录 ":"登录 ")+name);
             toggle.setVisibility(preview || state.selecting?GONE:VISIBLE);
             toggle.setChecked(value.enabled);
             toggle.setContentDescription((value.enabled?"停用":"启用")+name);
@@ -579,7 +680,7 @@ final class SourceManager {
                 else remove(urls);
             });
             button.setPadding(p.dp(2),p.dp(6),p.dp(2),p.dp(6));
-            if(i==3) { button.setTextColor(RED);button.setBackground(p.fill(0xfff8eae6,14)); }
+            if(i==3) { button.setTextColor(Page.ERROR);button.setBackground(p.fill(Page.night?0xff422a26:0xfff8eae6,14)); }
             p.add(bar,button,0,AUTO,1);
             actions.add(button);
         }
@@ -617,6 +718,18 @@ final class SourceManager {
         p.gap(card,16);
         card.addView(p.label(item.group.isEmpty()?"未分组":item.group,15,GREEN,true));
         body.addView(card);
+        int reviews=state.reviews.getOrDefault(item.url,0);
+        if(reviews!=0) {
+            LinearLayout badges=p.row();
+            p.gap(body,14);
+            for(int flag:new int[]{SourceReviews.PARAGRAPH,SourceReviews.CHAPTER}) {
+                if((reviews&flag)==0) continue;
+                badges.addView(badge(flag==SourceReviews.PARAGRAPH?"段评":"章评"));
+                p.gap(badges,8);
+            }
+            badges.addView(p.label("书源支持的评论",13,SUB,false));
+            body.addView(badges);
+        }
         p.gap(body,12);
         Switch toggle=new Switch(p);
         toggle.setText("启用书源");
@@ -631,7 +744,22 @@ final class SourceManager {
         body.addView(toggle,FULL,AUTO);
         p.rule(body);
         p.gap(body,18);
-        body.addView(p.button("编辑信息",true,()->{
+        boolean canLogin=item.loginHost!=null && item.enabled;
+        boolean saved=canLogin && SourceSessions.saved(p,state.account,item);
+        if(item.enabled) {
+            LinearLayout actions=p.row();
+            if(canLogin) {
+                p.add(actions,p.button(saved?"管理本机登录":"在本机登录",!saved,()->login(item)),0,AUTO,1);
+                p.gap(actions,10);
+            }
+            p.add(actions,p.button("仅搜此书源",!canLogin || saved,()->{
+                if(busy || !state.account.equals(DavAccount.get(p).id)) return;
+                p.searchSource(new OnlineSearch.Draft(state.account,item.version,state.search==null?"":state.search.query()));
+            }),0,AUTO,1);
+            body.addView(actions,FULL,AUTO);
+            p.gap(body,10);
+        }
+        body.addView(p.button("编辑信息",!item.enabled,()->{
             if(busy) return;
             state.mode=Mode.INFO;
             state.original=state.draft=item.name;
@@ -639,9 +767,11 @@ final class SourceManager {
             render();
         }));
         p.gap(body,10);
+        body.addView(p.button("分项编辑",false,this::chooseField));
+        p.gap(body,10);
         body.addView(p.button("编辑规则",false,()->run(()->state.sources.read(item.url),json->{
             if(json.length()>EDIT_LIMIT) {
-                p.message("规则过长，请编辑文件后重新导入");
+                p.message("整份规则过长，请使用分项编辑或从文件重新导入");
                 return;
             }
             state.mode=Mode.EDIT;
@@ -649,8 +779,9 @@ final class SourceManager {
             render();
         })));
         p.gap(body,12);
+        if(canLogin) body.addView(link("帮 Kindle 登录",()->helpKindle(item)),FULL,AUTO);
         TextView remove=link("删除书源",()->remove(Collections.singleton(item.url)));
-        remove.setTextColor(RED);
+        remove.setTextColor(Page.ERROR);
         body.addView(remove,FULL,AUTO);
     }
 
@@ -707,6 +838,41 @@ final class SourceManager {
         String text=bulk?"将替换选中的 "+state.selected.size()+" 个书源的原有分组。":"";
         body.addView(p.label(text+"多个分组用逗号分隔，留空可移出全部分组。",14,SUB,false));
     }
+    private void chooseField() {
+        if(busy) return;
+        SourceRule.Field[] fields=SourceRule.Field.values();
+        String[] titles=new String[fields.length];
+        for(int i=0;i<fields.length;i++) titles[i]=fields[i].title;
+        String url=state.target.url;
+        new AlertDialog.Builder(p).setTitle("选择规则字段").setItems(titles,(d,i)->{
+            SourceRule.Field field=fields[i];
+            run(()->state.sources.selector(url,field),selector->{
+                if(selector.value.length()>EDIT_LIMIT) {
+                    p.message("此字段过长，请编辑文件后重新导入");
+                    return;
+                }
+                state.mode=Mode.FIELD;
+                state.field=field;
+                state.original=state.draft=selector.value;
+                render();
+            });
+        }).setNegativeButton("取消",null).show();
+    }
+    private void fieldEditor() {
+        SourceRule.Field field=state.field;
+        LinearLayout header=top(field.title,"取消编辑");
+        header.addView(link("保存",()->{
+            remember();
+            String url=state.target.url,value=state.draft;
+            commit(s->s.editSelector(p,url,field,value),true,"已保存书源规则");
+        }));
+        content.addView(p.line(state.target.name,16,INK,true));
+        content.addView(p.label(field.path,14,SUB,false));
+        p.gap(content,12);
+        input=field("规则内容",state.draft,true);
+        p.add(content,input,FULL,0,1);
+        p.gap(content,12);
+    }
     private void editor() {
         boolean paste=state.mode==Mode.PASTE;
         LinearLayout header=top(paste?"粘贴 JSON":"编辑规则","取消编辑");
@@ -744,6 +910,10 @@ final class SourceManager {
             }).setNegativeButton("取消",null).show();
     }
     boolean result(int request,int result,Intent data) {
+        if(request==LOGIN) {
+            if(result==Activity.RESULT_OK && state.sources!=null) render();
+            return true;
+        }
         if(request!=PICK) return false;
         if(result!=Activity.RESULT_OK || data==null) return true;
         Uri uri=data.getData();

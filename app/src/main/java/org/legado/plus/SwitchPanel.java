@@ -178,7 +178,7 @@ public final class SwitchPanel extends Fragment {
             return;
         }
         detachViews();
-        dialog=new Dialog(p,android.R.style.Theme_Material_Light_Dialog_NoActionBar);
+        dialog=new Dialog(p,Page.dialogTheme);
         dialog.getWindow().setBackgroundDrawable(p.fill(PAPER,22));
         dialog.setCanceledOnTouchOutside(false);
         dialog.setCancelable(!applying);

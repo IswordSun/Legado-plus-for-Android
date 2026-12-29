@@ -74,6 +74,7 @@ final class Glyph extends View {
             case "scan": return R.drawable.ic_scan;
             case "read": return R.drawable.ic_read;
             case "tune": return R.drawable.ic_tune;
+            case "typography": return R.drawable.ic_reader_typography;
             case "info": return R.drawable.ic_info;
             default: throw new IllegalArgumentException(name);
         }

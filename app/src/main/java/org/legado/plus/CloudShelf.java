@@ -32,6 +32,8 @@ final class CloudShelf {
         this.dav=dav;
         store=new Books(c);
         journal=journal(c,account.id);
+    }
+    private void loadLocal() {
         for(Book b:store.list()) if(b.kindle) local.put(id(b.id),b);
     }
     static String id(String url) {
@@ -244,6 +246,7 @@ final class CloudShelf {
     // Only this book's positions participate. Never create a missing record or
     // upload unrelated offline edits when confirming a selection.
     void choose(ProgressChoice draft,String revision) throws Exception {
+        loadLocal();
         draft.check(context);
         JSONObject edits=dav.read("shelf_edits_v1");
         if(edits!=null && edits.has(draft.id)) {
@@ -431,6 +434,17 @@ final class CloudShelf {
     }
 
 
+    static JSONObject savedBinding(Context c,String account,Book placeholder) throws Online.Problem {
+        String key=id(placeholder.id);
+        String raw=journal(c,account).getString("online:"+key,null);
+        if(raw==null) return null;
+        try {
+            JSONObject record=new JSONObject(raw);
+            validate(key,record);
+            return record.getJSONObject("binding");
+        } catch(JSONException invalid) { throw new Online.Problem("云端书目信息异常，请重新同步书架"); }
+    }
+
     private JSONObject cachedOnline(String url) throws JSONException {
         String raw=journal.getString("online:"+id(url),null);
         return raw==null?null:new JSONObject(raw);
@@ -495,7 +509,7 @@ final class CloudShelf {
     }
 
     // Fast path for opening a book. Do not upload, reconcile unrelated files or overwrite pending edits.
-    void resume(Book b) throws Exception {
+    void resume(Book b,boolean fromCloud) throws Exception {
         String id=id(b.id);
         if(account.library && !journal.contains("dirty:"+id)) {
             JSONObject row=null;
@@ -503,7 +517,7 @@ final class CloudShelf {
                 JSONObject library=dav.read("library_v1");
                 if(library!=null && library.getInt("version")==1) row=library.getJSONObject("books").optJSONObject(id);
             } else if(b.online!=null) row=cachedOnline(b.id);
-            else if(!local.containsKey(id)) {
+            else if(fromCloud) {
                 String raw=journal.getString("remote:"+id,null);
                 if(raw!=null) row=new JSONObject(raw);
             }
@@ -530,13 +544,10 @@ final class CloudShelf {
                 }
             }
         }
-        if(account.auto && account.annotations) {
-            JSONObject marks=dav.read("annotations_v1");
-            if(marks!=null) Marks.merge(context,account.id,marks);
-        }
     }
 
     void exchange() throws Exception {
+        loadLocal();
         Exception failure=null;
         if(account.library) try {
             EditionSync editions=new EditionSync(journal);

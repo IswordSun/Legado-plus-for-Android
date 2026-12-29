@@ -153,7 +153,10 @@ final class DavReplay {
                 }
                 String kind=job.optString("kind","全部");
                 boolean markdown=job.optBoolean("markdown",true);
-                var items=ReaderNotes.items(b,titles,Marks.list(c,id));
+                var notes=new ReaderNotes();
+                var entries=Marks.list(c,id);
+                if(b.rich) notes.prepare(store,b,new ChapterStops(b.linearCount,store.navigation(b),b::logical),entries);
+                var items=notes.items(b,titles,entries);
                 var selected=ReaderNotes.filter(items,kind,job.optString("query"));
                 JSONArray rows=new JSONArray();
                 for(var item:selected) rows.put(new JSONObject().put("chapter",item.chapter()).put("title",item.title())
@@ -172,7 +175,8 @@ final class DavReplay {
             if(op.equals("find")) {
                 if(b==null || b.cloud) throw new IOException("missing local text");
                 var titles=store.chapters(b);
-                ReaderFind scan=new ReaderFind(c,b,titles);
+                ReaderFind scan=new ReaderFind(c,b,titles,
+                        new ChapterStops(b.linearCount,store.navigation(b),b::logical));
                 String query=job.getString("query");
                 boolean pause=job.optBoolean("pause");
                 var main=new android.os.Handler(android.os.Looper.getMainLooper());
@@ -197,18 +201,19 @@ final class DavReplay {
                 JSONArray rows=new JSONArray();
                 for(ReaderFind.Hit hit:scan.hits) {
                     int index=hit.chapter();
-                    JSONObject doc=b.online!=null?ReaderFind.cached(c,b,index):b.rich?store.page(b,index):null;
+                    JSONObject doc=b.pdf()?store.pdfHit(b,hit):store.cachedPage(b,index);
                     String body=doc==null?store.read(b,index):doc.getString("text");
                     TxtPosition p=new TxtPosition(b.id,b.address(index),titles.get(index),body,b.rich,false);
                     if(!ReaderFind.valid(hit,p,doc)) throw new IOException("stale search projection");
                     rows.put(new JSONObject().put("chapter",index).put("start",hit.start()).put("end",hit.end())
                             .put("excerpt",hit.excerpt()).put("from",hit.from()).put("to",hit.to())
+                            .put("heading",hit.title()).put("rects",b.pdf()?doc.getJSONArray("rects"):null)
                             .put("byte",p.bytes(hit.start())));
                     if(rows.length()==8) break;
                 }
                 job.put("result",new JSONObject().put("total",scan.total).put("kept",scan.hits.size())
                         .put("scanned",scan.scanned).put("missing",scan.missing).put("skipped",scan.skipped)
-                        .put("paused",observer.paused).put("hits",rows));
+                        .put("noText",scan.noText).put("paused",observer.paused).put("hits",rows));
                 record(c,job,"find",true);
                 return;
             }
@@ -429,8 +434,9 @@ final class DavReplay {
                 ReadingStats.record(c,b,job.getInt("day"),job.getLong("seconds"));
             }
             if(op.equals("open")) {
-                Sync.open(c,b,(book,s,ok)->{
-                    if(!ok || book==null || book.online==null) { record(c,job,s,ok); return; }
+                // A headless snapshot includes the completed annotation merge.
+                Sync.open(c,b,(book,s,notes)->notes.whenComplete((ignored,error)->{
+                    if(book==null || book.online==null) { record(c,job,s,book!=null); return; }
                     // The headless probe has no Activity to load the target page.
                     new Thread(()->{
                         try {
@@ -444,7 +450,7 @@ final class DavReplay {
                             record(c,job,s,true);
                         } catch(IOException failure) { record(c,job,"未能打开目标章节",false); }
                     }).start();
-                });
+                }));
                 return;
             }
             if(op.equals("keep")) store.keep(b);
@@ -566,6 +572,13 @@ final class DavReplay {
                         JSONObject page=books.page(b,job.getInt("index"),job.optInt("width",800),
                                 job.optInt("height",1200),job.optBoolean("single"));
                         reply.put("page",page).put("navigation",books.navigation(b));
+                        if(job.has("openingOffsets")) {
+                            JSONArray offsets=job.getJSONArray("openingOffsets"),samples=new JSONArray();
+                            ProgressPreview preview=new ProgressPreview(books,b);
+                            for(int i=0;i<offsets.length();i++)
+                                samples.put(preview.opening(job.getInt("index"),offsets.getInt(i)));
+                            reply.put("opening",samples);
+                        }
                         if(page.has("fonts")) {
                             ReaderFonts fonts=new ReaderFonts(page);
                             int family=page.getJSONArray("fonts").getJSONObject(0).getInt("family");

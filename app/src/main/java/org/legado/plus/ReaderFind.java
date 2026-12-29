@@ -19,39 +19,50 @@ import org.legado.plus.Books.Book;
  * so a resume never double-counts a partially scanned chapter. */
 final class ReaderFind {
     static final int MAX_HITS=8192, MAX_QUERY=128, BATCH=512;
-    record Hit(int chapter,int start,int end,String document,String excerpt,int from,int to) {}
+    record Hit(int chapter,int start,int end,String document,String excerpt,int from,int to,String title) {}
+    // Keep only the range between searches. Never pin a parsed spine in the scan.
+    record Section(int chapter,int number,int start,int end,String document) {}
+    Section section;
     private record Gap(int start,int end) {}
     private static final class Batch {
         final List<Hit> hits=new ArrayList<>();
         long total;
-        int scanned,missing,skipped;
+        int scanned,missing,skipped,noText,extraSections;
     }
     private final Context app;
     private final String account;
     private final Books books;
     private final Book book;
     private final List<String> titles;
+    private final ChapterStops stops;
     private final Handler main=new Handler(Looper.getMainLooper());
     private Thread worker;
     final List<Hit> hits=new ArrayList<>();
-    final boolean online;
+    final boolean online,pdf;
     final int chapters;
     String query="",error="";
-    int scanned,missing,skipped;
+    int scanned,missing,skipped,noText;
+    private int extraSections;
     long total;
     boolean running,done;
     int selected=-1;
+    // Kept with the in-memory scan, never with the book or sync metadata.
+    // Results are append-only until start() replaces the query.
+    record Viewport(int first,int offset,int width) {}
+    Viewport viewport;
     boolean pausedForHit;
     record Origin(int chapter,int offset,String document,boolean completed) {}
     Origin origin;
 
-    ReaderFind(Context context,Book book,List<String> titles) {
+    ReaderFind(Context context,Book book,List<String> titles,ChapterStops stops) {
         app=context.getApplicationContext();
         account=DavAccount.get(app).id;
         books=new Books(app);
         this.book=book;
         this.titles=titles;
+        this.stops=stops;
         online=book.online!=null;
+        pdf=book.pdf();
         chapters=book.linearCount;
     }
 
@@ -61,14 +72,35 @@ final class ReaderFind {
                 current.online.catalog.equals(book.online.catalog));
     }
 
-    void start(String input,Runnable changed) {
+    int units() { return section==null?chapters:1; }
+
+    String coverage() {
+        if(pdf) return scanned+" / "+chapters+" 页";
+        // The parser resumes at a physical document. The exact number of TOC
+        // sections is known only after resolving anchors in the last document.
+        if(book.rich && !done) return (100L*scanned/Math.max(1,chapters))+"%";
+        return (scanned+extraSections)+" / "+(chapters+extraSections)+" 章";
+    }
+
+    void reset(Section scope) {
         stop();
-        query=input.trim();
+        section=scope;
+        query=error="";
         hits.clear();
         selected=-1;
-        total=scanned=missing=skipped=0;
+        viewport=null;
+        total=scanned=missing=skipped=noText=extraSections=0;
         done=pausedForHit=false;
-        resume(changed);
+    }
+
+    void start(String input,Runnable changed) {
+        start(input,null,null,null,changed);
+    }
+
+    void start(String input,Section scope,TxtPosition page,JSONObject data,Runnable changed) {
+        reset(scope);
+        query=input.trim();
+        resume(page,data,changed);
     }
 
     void stop() {
@@ -78,6 +110,10 @@ final class ReaderFind {
     }
 
     void resume(Runnable changed) {
+        resume(null,null,changed);
+    }
+
+    void resume(TxtPosition page,JSONObject data,Runnable changed) {
         if(running || done) return;
         if(query.isEmpty() || query.length()>MAX_QUERY) {
             error="请输入 1 到 128 个字符";
@@ -88,16 +124,32 @@ final class ReaderFind {
         error="";
         int begin=scanned,kept=hits.size();
         String text=query;
+        Section scope=section;
+        TxtPosition currentPage=scope==null?null:page;
+        JSONObject currentData=scope==null?null:data;
         worker=new Thread(()->{
             Thread current=Thread.currentThread();
             android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
             try {
-                collect(text,begin,kept,batch->main.post(()->{
+                Consumer<Batch> publish=batch->main.post(()->{
                     if(worker!=current) return;
                     merge(batch);
                     if(done) { running=false;worker=null; }
                     changed.run();
-                }));
+                });
+                if(scope==null) collect(text,begin,kept,publish);
+                else {
+                    verify();
+                    if(currentPage==null || !currentPage.document.equals(scope.document))
+                        throw new IOException("正文已变化");
+                    Batch batch=new Batch();
+                    new Pattern(text).match(scope.chapter,currentPage,currentData,batch,MAX_HITS,
+                            scope.start,scope.end,ChapterStops.Ranges.SINGLE);
+                    check();
+                    verify();
+                    batch.scanned=1;
+                    publish.accept(batch);
+                }
             } catch(IOException | RuntimeException e) {
                 main.post(()->{
                     if(worker!=current) return;
@@ -116,9 +168,11 @@ final class ReaderFind {
         scanned=b.scanned;
         missing+=b.missing;
         skipped+=b.skipped;
+        noText+=b.noText;
+        extraSections+=b.extraSections;
         total+=b.total;
         hits.addAll(b.hits);
-        done=scanned==chapters;
+        done=scanned==units();
     }
 
     private static void check() throws InterruptedIOException {
@@ -132,31 +186,30 @@ final class ReaderFind {
         if(online) book.online.requireCurrent(app);
     }
 
-    static JSONObject cached(Context app,Book book,int index) throws IOException {
-        String text=book.online.read(app,index,false);
-        return text==null?null:book.online.metadata(app,index,text);
-    }
-
     private void collect(String text,int start,int kept,Consumer<Batch> sink) throws IOException {
         Pattern pattern=new Pattern(text);
         int i=start;
         while(i<chapters) {
             verify();
-            int limit=Math.min(chapters,i+BATCH);
+            // Release the decoder's document store and renew its CPU budget regularly.
+            int limit=Math.min(chapters,i+(pdf?64:BATCH));
             Batch batch=new Batch();
             long last=SystemClock.uptimeMillis();
             try(Books.SearchSession session=book.rich?books.openSearch(book):null) {
                 for(;i<limit;i++) {
                     check();
-                    if(book.fixed(i)) batch.skipped++;
+                    if(book.fixed(i) && !pdf) batch.skipped++;
                     else try {
-                        JSONObject doc=online?cached(app,book,i):session==null?null:session.page(i);
+                        JSONObject doc=online?books.cachedPage(book,i):session==null?null:session.page(i);
                         if(online && doc==null) batch.missing++;
+                        else if(pdf && doc.optString("text").trim().isEmpty()) batch.noText++;
                         else {
                             String raw=doc==null?books.read(book,i):doc.optString("text",null);
                             if(raw==null) throw new IOException("无正文");
                             TxtPosition p=new TxtPosition(book.id,book.address(i),titles.get(i),raw,book.rich,false);
-                            pattern.match(i,p,doc,batch,MAX_HITS-kept);
+                            ChapterStops.Ranges parts=pdf?ChapterStops.Ranges.SINGLE:stops.ranges(i,p,doc);
+                            pattern.match(i,p,doc,batch,MAX_HITS-kept,0,p.body.length(),parts);
+                            batch.extraSections+=parts.points.length-1;
                         }
                     } catch(InterruptedIOException interrupted) {
                         throw interrupted;
@@ -182,7 +235,7 @@ final class ReaderFind {
 
     // Exclude replaced text and break matches at inserted illustrations.
     // Metadata is UTF-8; offsets returned to BookActivity are UTF-16 in body.
-    private static List<Gap> gaps(TxtPosition p,JSONObject doc) {
+    private static List<Gap> gaps(TxtPosition p,JSONObject doc,ChapterStops.Ranges parts) {
         List<Gap> ranges=new ArrayList<>();
         if(doc==null) return ranges;
         for(String key:new String[]{"hidden","notes","images","illustrations"}) {
@@ -196,13 +249,15 @@ final class ReaderFind {
                 if(a>=0 && (b>a || inserted)) ranges.add(new Gap(a,b));
             }
         }
+        // Chapter breaks take no characters but delimit both matches and excerpts.
+        for(int i=1;i<parts.points.length;i++) ranges.add(new Gap(parts.points[i],parts.points[i]));
         ranges.sort(Comparator.comparingInt(Gap::start));
         return ranges;
     }
 
     static boolean valid(Hit hit,TxtPosition p,JSONObject doc) {
         if(!hit.document.equals(p.document) || hit.start<0 || hit.end>p.body.length()) return false;
-        for(Gap g:gaps(p,doc)) if(g.start<hit.end && g.end>hit.start) return false;
+        for(Gap g:gaps(p,doc,ChapterStops.Ranges.SINGLE)) if(g.start<hit.end && g.end>hit.start) return false;
         return true;
     }
 
@@ -224,15 +279,20 @@ final class ReaderFind {
                 if(i>0) prefix[i]=advance(prefix[i-1],needle[i]);
             }
         }
-        void match(int chapter,TxtPosition p,JSONObject doc,Batch b,int room) throws InterruptedIOException {
-            int begin=0;
-            for(Gap gap:gaps(p,doc)) {
-                segment(chapter,p,begin,gap.start,b,room);
+        void match(int chapter,TxtPosition p,JSONObject doc,Batch b,int room,int begin,int end,
+                   ChapterStops.Ranges parts)
+                throws InterruptedIOException {
+            for(Gap gap:gaps(p,doc,parts)) {
+                if(gap.end<=begin) continue;
+                if(gap.start>=end) break;
+                segment(chapter,p,begin,gap.start,b,room,parts);
                 begin=Math.max(begin,gap.end);
+                if(begin>=end) return;
             }
-            segment(chapter,p,begin,p.body.length(),b,room);
+            segment(chapter,p,begin,end,b,room,parts);
         }
-        void segment(int chapter,TxtPosition p,int left,int right,Batch b,int room) throws InterruptedIOException {
+        void segment(int chapter,TxtPosition p,int left,int right,Batch b,int room,ChapterStops.Ranges parts)
+                throws InterruptedIOException {
             String raw=p.body;
             for(int i=left,k=0;i<right;i++) {
                 if((i&4095)==0) check();
@@ -257,7 +317,8 @@ final class ReaderFind {
                     if(c=='\n' || c=='\r') {z=j;break;}
                 }
                 String excerpt=raw.substring(a,z).replace('\n',' ').replace('\r',' ');
-                b.hits.add(new Hit(chapter,start,end,p.document,excerpt,start-a,end-a));
+                b.hits.add(new Hit(chapter,start,end,p.document,excerpt,start-a,end-a,
+                        parts.label(parts.slot(start),"")));
             }
         }
     }

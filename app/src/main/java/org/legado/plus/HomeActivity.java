@@ -20,9 +20,9 @@ import org.legado.plus.Books.Book;
 import org.legado.plus.ShelfManager.Tile;
 import org.legado.plus.ShelfGroups.Group;
 
-public final class HomeActivity extends Page {
+public final class HomeActivity extends Page implements ProgressPanel.Reader {
     private static final String[] TABS={"书架","发现","Kindle","我的"};
-    private static final int PICK=2, ASSIST=3;
+    private static final int PICK=2, ASSIST=3, CATALOG=4;
     private static final ExecutorService IO=Executors.newSingleThreadExecutor();
     private Books books;
     private List<Book> items;
@@ -42,6 +42,7 @@ public final class HomeActivity extends Page {
     private boolean returnToSearch;
     private int tab, pad, first, offset;
     private boolean loading;
+    private ReaderOpening opening;
     private boolean active;
     private final SharedPreferences.OnSharedPreferenceChangeListener updates=(prefs,key)->{
         if(active && !loading) scheduleRefresh();
@@ -64,8 +65,10 @@ public final class HomeActivity extends Page {
             if(tab==0 && state.containsKey("coverBook"))
                 coverEditor=CoverEditor.restore(this,books,state);
             returnToSearch=state.getBoolean("returnToSearch");
-            if(tab==1 && state.getBoolean("onlineSearch"))
+            if(tab==1 && state.getBoolean("onlineSearch")) {
                 searchPage=new OnlineSearch(this,true);
+                searchPage.restoreLogin(state);
+            }
             if(tab==1 && state.containsKey("sources"))
                 sources=new SourceManager(this,state.getBundle("sources"));
             if(tab==3 && state.containsKey("dashboard"))
@@ -104,6 +107,7 @@ public final class HomeActivity extends Page {
     private boolean listening;
     @Override protected void onResume() {
         super.onResume();
+        closeOpening();
         active=true;
         books.observe(updates,true);
         DavAccount.prefs(this).registerOnSharedPreferenceChangeListener(synced);
@@ -135,11 +139,13 @@ public final class HomeActivity extends Page {
         if(sources!=null) out.putBundle("sources",sources.save());
         out.putBoolean("returnToSearch",returnToSearch);
         out.putBoolean("onlineSearch",searchPage!=null);
+        if(searchPage!=null) searchPage.saveLogin(out);
         if(dashboard!=null) out.putBundle("dashboard",dashboard.save());
         super.onSaveInstanceState(out);
     }
     @Override protected void onPause() {
         themes.pause();
+        if(loading) closeOpening();
         active=false;
         if(downloads!=null) { downloads.dismiss(); downloads=null; }
         if(coverEditor!=null) coverEditor.pause();
@@ -155,6 +161,16 @@ public final class HomeActivity extends Page {
         devices.stop();
         super.onPause();
     }
+    @Override protected void onStop() {
+        closeOpening();
+        super.onStop();
+    }
+    private void closeOpening() {
+        if(opening==null) return;
+        opening.close();
+        opening=null;
+        loading=false;
+    }
     @Override protected void onDestroy() {
         devices.close();
         if(updating!=null) updating.close();
@@ -168,14 +184,15 @@ public final class HomeActivity extends Page {
         return sources==null ? null : sources.retain();
     }
     @Override public void onBackPressed() {
+        if(opening!=null) { closeOpening(); return; }
         if(coverEditor!=null) {
             if(coverEditor.close()) { coverEditor=null; refresh(); }
             return;
         }
         if(sources!=null) {
             if(!sources.back()) {
+                if(returnToSearch) searchPage=new OnlineSearch(this,sources.searchDraft());
                 sources=null;
-                if(returnToSearch) searchPage=new OnlineSearch(this,false);
                 returnToSearch=false;
                 refresh();
             }
@@ -303,7 +320,7 @@ public final class HomeActivity extends Page {
             LinearLayout btn=column();
             btn.setGravity(Gravity.CENTER);
             FrameLayout spot=new FrameLayout(this);
-            if(i==tab) spot.setBackground(fill(0xffdcece2,18));
+            if(i==tab) spot.setBackground(fill(SELECTED,18));
             spot.addView(new Glyph(this,TABS[i],color,23));
             btn.addView(spot,dp(54),dp(32));
             gap(btn,2);
@@ -492,7 +509,8 @@ public final class HomeActivity extends Page {
         if(!fresh && (b.cloud || b.temporary)) progress="云端 · 点击继续阅读";
         boolean conflict=!fresh && b.cloudState==3;
         if(conflict) progress="多台设备的进度不同";
-        copy.addView(fresh?label(progress,13,0xff385e51,false):line(progress,13,0xff385e51,false),FULL,AUTO);
+        int detail=appearance.original()?0xff385e51:AppAppearance.mix(INK,GREEN,.35f);
+        copy.addView(fresh?label(progress,13,detail,false):line(progress,13,detail,false),FULL,AUTO);
         gap(copy,12);
         LinearLayout read=row();
         read.setPadding(dp(15),dp(8),dp(12),dp(8));
@@ -567,7 +585,7 @@ public final class HomeActivity extends Page {
                 super.onMeasure(width,MeasureSpec.makeMeasureSpec(h,MeasureSpec.EXACTLY));
             }
         };
-        tile.setBackground(fill(0xffdfebe3,7));
+        tile.setBackground(fill(SELECTED,7));
         if(n==0) {
             FrameLayout.LayoutParams p=new FrameLayout.LayoutParams(FULL,FULL);
             p.bottomMargin=caption;
@@ -592,7 +610,7 @@ public final class HomeActivity extends Page {
     private void badge(FrameLayout tile,String text,boolean dark) {
         TextView label=label(text,11,dark?WHITE:INK,true);
         label.setPadding(dp(6),dp(2),dp(6),dp(2));
-        label.setBackground(fill(dark?GREEN:0xf5ffffff,5));
+        label.setBackground(fill(dark?GREEN:WHITE,5));
         FrameLayout.LayoutParams layout=new FrameLayout.LayoutParams(AUTO,AUTO,Gravity.BOTTOM|Gravity.START);
         layout.setMargins(dp(4),dp(4),0,dp(5));
         label.setElevation(dp(3));
@@ -706,6 +724,11 @@ public final class HomeActivity extends Page {
     }
     @Override protected void onActivityResult(int request,int result,Intent data) {
         super.onActivityResult(request,result,data);
+        if(request==CATALOG) {
+            if(result==RESULT_OK) linkAdded();
+            return;
+        }
+        if(themes.result(request,result,data)) return;
         if(devices.result(request,result,data)) return;
         if(coverEditor!=null && coverEditor.result(request,result,data)) return;
         if(sources!=null && sources.result(request,result,data)) return;
@@ -748,8 +771,11 @@ public final class HomeActivity extends Page {
     }
 
     void open(Book b) { openOnline(b,-1); }
-    void readSelected(String owner,String id,boolean useLocal) {
+    @Override public void readSelected(String owner,String id,boolean useLocal) {
         if(!active || loading || !owner.equals(DavAccount.get(this).id)) return;
+        // While search owns the screen the normal shelf adapter is detached.
+        // Resolve a progress choice against the latest projection in that case.
+        if(searchPage!=null) items=CloudShelf.visible(this,books.list());
         Book b=byId(id);
         if(b==null || !b.id.equals(id) || CloudShelf.journal(this,owner).getBoolean("hidden:"+CloudShelf.id(id),false))
             return;
@@ -758,26 +784,32 @@ public final class HomeActivity extends Page {
         } else open(b);
     }
     void openOnline(Book b,int chapter) {
-        if(loading) return;
+        if(loading || opening!=null) return;
         if(chapter<0 && b.cloudState==3) {
             ProgressPanel.show(this,DavAccount.get(this).id,CloudShelf.id(b.id),b.cloud?null:b.id);
             return;
         }
         loading=true;
-        if(b.cloud) message("正在读取云端书籍…");
-        Sync.open(this,b,(ready,status,ok)->{
+        ReaderOpening request=ReaderOpening.show(this,root,b,android.os.SystemClock.uptimeMillis());
+        opening=request;
+        Sync.open(this,b,(ready,status,annotations)->{
+            if(opening!=request) return;
             loading=false;
-            if(!active || isDestroyed() || isFinishing()) return;
-            if(!ok) { message(status); refresh(); return; }
+            if(!active || isDestroyed() || isFinishing()) { closeOpening(); return; }
+            if(ready==null) { closeOpening(); message(status); refresh(); return; }
             if(chapter>=0 && (b.online==null || ready.online==null ||
                     !b.online.catalog.equals(ready.online.catalog))) {
+                closeOpening();
                 message("目录已更新，请重新选择章节");
                 refresh();
                 return;
             }
             if(ready.online!=null && chapter<0 && !status.isEmpty()) message(status);
-            startActivity(new Intent(this,BookActivity.class).putExtra("book",ready.id).putExtra("startChapter",chapter));
+            request.launch(this,ready.id,chapter);
         });
+        // Sync.open completes inline for local books without a cloud account.
+        if(loading && opening==request) request.preload(IO,books,b,chapter,
+                chapter>=0 && chapter!=b.chapter?0:prefs.getInt("offset:"+b.id,0));
     }
     private void assistant(String action) {
         Intent i=new Intent(this,org.legado.companion.MainActivity.class);
@@ -817,10 +849,21 @@ public final class HomeActivity extends Page {
 
     void manageSearchSources() {
         if(searchPage==null) return;
+        OnlineSearch.Draft draft=searchPage.draft();
         searchPage.close();
         searchPage=null;
         returnToSearch=true;
         sources=new SourceManager(this,null);
+        sources.fromSearch(draft);
+        refresh();
+    }
+
+    void searchSource(OnlineSearch.Draft draft) {
+        if(sources==null || !active || !draft.account().equals(DavAccount.get(this).id)) return;
+        SearchScope.remember(this,draft.account(),draft.key());
+        sources=null;
+        returnToSearch=false;
+        searchPage=new OnlineSearch(this,draft);
         refresh();
     }
 
@@ -840,6 +883,9 @@ public final class HomeActivity extends Page {
     void refreshCatalog(List<Book> books) {
         updating=new SerialUpdates(this,IO,books,null,null);
     }
+    void resumeRefresh(SerialUpdates.Resume action) {
+        updating=action.start(this,IO,null);
+    }
 
     void downloads(Book book) {
         if(active && !isFinishing() && !isDestroyed())
@@ -856,11 +902,20 @@ public final class HomeActivity extends Page {
         icon.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
         icon.setColorFilter(GREEN);
         option(icon,"下载任务","查看离线章节进度，重试失败的下载",()->downloads(null));
-        option("rows","书源管理","导入、编辑和同步书源",()->{
+        option("rows","书源管理","导入、登录、编辑和同步书源",()->{
             sources=new SourceManager(this,null);
             refresh();
         });
-        option("scan","书源助手","用手机登录，Kindle 独立搜书、阅读和下载",()->assistant(null));
+        option("read","Z-Library","搜索电子书，下载到本机书架",()->catalog(false));
+        option("grid","Kmoe 漫画","搜索漫画，选择分卷下载",()->catalog(true));
+        option("file","站点下载记录","查看本机已下载的图书和漫画",()->{
+            if(!loading) startActivity(new Intent(this,CatalogActivity.class).putExtra("downloads",true));
+        });
+    }
+
+    private void catalog(boolean comics) {
+        if(!loading) startActivityForResult(new Intent(this,CatalogActivity.class)
+                .putExtra("comics",comics),CATALOG);
     }
 
     @Override public void onRequestPermissionsResult(int request,String[] permissions,int[] grants) {
@@ -913,10 +968,12 @@ public final class HomeActivity extends Page {
         option("Kindle","WebDAV",account.id.isEmpty()?"未连接":account.httpBlocked()?"HTTP 已关闭":account.auto?"自动同步":"手动同步",
             ()->startActivity(new Intent(this,CloudActivity.class)));
         heading("阅读偏好");
+        option("tune","外观",appearance.theme().title+" · "+appearance.mode().title,
+                ()->AppearancePanel.open(this));
         ReadingStyle style=ReadingStyle.load(this);
-        option("tune","阅读主题",ReadingStyle.FONTS[style.font()]+" · "+style.size()+" sp",themes::open);
+        option("typography","阅读主题",LocalFonts.name(this,style.font())+" · "+style.size()+" sp",themes::open);
         option("read","词典与生词本","离线查词、导入词典和复习",()->startActivity(new Intent(this,WordsActivity.class)));
-        option("file","导入本地书","TXT、EPUB、MOBI、AZW3",this::pick);
+        option("file","导入本地书","电子书和文档，共 9 种格式",this::pick);
         heading("应用");
         option("refresh","在线升级","当前版本 "+AppUpdate.current(this),()->startActivity(new Intent(this,UpdateActivity.class)));
         option("info","关于开源阅读plus","开发者、上游项目和许可",()->AppCredits.about(this));
