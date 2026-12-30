@@ -233,7 +233,7 @@ final class CloudShelf {
             pending.put(id,a);
         }
     }
-    private static JSONObject records(JSONObject library) throws JSONException {
+    static JSONObject records(JSONObject library) throws JSONException {
         if(library.length()!=2 || !Integer.valueOf(1).equals(library.get("version"))) throw new JSONException("version");
         JSONObject records=library.getJSONObject("books");
         for(Iterator<String> it=records.keys();it.hasNext();) {
@@ -592,14 +592,15 @@ final class CloudShelf {
         if(account.auto && account.library) for(String id:local.keySet()) {
             DavAccount current=DavAccount.get(context);
             if(!account.id.equals(current.id) || !current.auto || !current.library) return;
-            if(journal.getBoolean("hidden:"+id,false) || journal.getBoolean("sent:"+id,false)) continue;
+            if(journal.getBoolean("hidden:"+id,false) || journal.getBoolean("sent-v2:"+id,false)) continue;
             Book b=local.get(id);
             if(b.temporary || b.online!=null) continue;
             java.io.File original=store.original(b);
             if(original!=null) {
-                dav.publish(b.id.substring(8),original,b.format);
-                journal.edit().putBoolean("sent:"+id,true).apply();
+                dav.books.publish(b.id.substring(8),original,b.format,b.title);
+                journal.edit().putBoolean("sent-v2:"+id,true).apply();
             }
         }
+        if(account.library) dav.books.migrate(context,account);
     }
 }

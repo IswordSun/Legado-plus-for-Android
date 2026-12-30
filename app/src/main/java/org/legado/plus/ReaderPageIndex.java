@@ -117,7 +117,7 @@ final class ReaderPageIndex {
         private volatile Prefix prefix;
 
         Layout layout(RichPage view) throws IOException {
-            return body.layout(view.displayedText(host,key.simplified),inline);
+            return body.layout(view.displayedText(host,key.simplified),inline,false);
         }
 
         private ReaderViewport.ColumnFit fit(RichPage view) throws IOException {
@@ -351,10 +351,14 @@ final class ReaderPageIndex {
             scale=view.getLineSpacingMultiplier();
             fallback=Build.VERSION.SDK_INT>=28 && view.isFallbackLineSpacing();
         }
-        Layout layout(CharSequence text,int width) {
+        Layout layout(CharSequence text,int width,boolean prose) {
+            boolean legacy=prose && Build.VERSION.SDK_INT<35;
+            if(legacy) text=ProseAlignment.legacy(text,paint,width);
             StaticLayout.Builder b=StaticLayout.Builder.obtain(text,0,text.length(),paint,width)
-                    .setIncludePad(false).setLineSpacing(extra,scale).setBreakStrategy(breaks)
-                    .setHyphenationFrequency(hyphens);
+                    .setIncludePad(false).setLineSpacing(extra,scale)
+                    .setBreakStrategy(legacy?Layout.BREAK_STRATEGY_SIMPLE:breaks)
+                    .setHyphenationFrequency(legacy?Layout.HYPHENATION_FREQUENCY_NONE:hyphens)
+                    .setJustificationMode(ProseAlignment.mode(prose));
             if(Build.VERSION.SDK_INT>=28) b.setUseLineSpacingFromFallbacks(fallback);
             return b.build();
         }
@@ -733,8 +737,8 @@ final class ReaderPageIndex {
             }
             int width=view.vertical?room:Math.max(1,key.width-2*inset);
             String name=key.simplified?Lexicon.readerText(host,view.heading):view.heading;
-            Layout h=name.isEmpty()?null:heading.layout(name,width);
-            Layout text=body.layout(view.displayedText(host,key.simplified),width);
+            Layout h=name.isEmpty()?null:heading.layout(name,width,false);
+            Layout text=body.layout(view.displayedText(host,key.simplified),width,!view.vertical);
             return ReaderViewport.count(h,text,gap,view.vertical?Math.max(1,key.width-2*inset):room,view.slice,from,until);
         }
     }

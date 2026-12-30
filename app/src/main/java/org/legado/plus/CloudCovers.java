@@ -190,6 +190,13 @@ final class CloudCovers {
 
     // Check the PNG envelope before Android can allocate a pixel buffer. Some
     // platform decoders accept partial PNGs, so verify chunk boundaries and CRCs too.
+    static boolean valid(byte[] bytes,String hash) {
+        Bitmap image=decode(bytes,hash);
+        if(image==null) return false;
+        image.recycle();
+        return true;
+    }
+
     private static Bitmap decode(byte[] bytes,String hash) {
         if(bytes.length<45 || bytes.length>MAX || !Wire.hex(TxtIndex.sha256().digest(bytes)).equals(hash))
             return null;

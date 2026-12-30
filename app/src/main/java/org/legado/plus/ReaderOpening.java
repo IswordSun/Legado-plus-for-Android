@@ -52,6 +52,7 @@ final class ReaderOpening extends LinearLayout {
         ReadingStyle style=ReadingStyle.load(host);
         excerpt=host.label("",style.size(),INK,false);
         excerpt.setGravity(Gravity.TOP);
+        ProseAlignment.apply(excerpt,true);
         excerpt.setMaxLines(9);
         excerpt.setLineSpacing(host.dp(style.line()),1);
         excerpt.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);

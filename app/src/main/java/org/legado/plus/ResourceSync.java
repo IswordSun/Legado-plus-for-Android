@@ -51,7 +51,7 @@ final class ResourceSync {
         dav=new Dav(a);
     }
     static boolean index(String path) {
-        for(Kind k:Kind.values()) if(path.equals(Dav.ROOT+k.domain+".json")) return true;
+        for(Kind k:Kind.values()) if(path.equals(Dav.ROOT+k.domain+".json") || path.equals(DavLayout.path(k.domain))) return true;
         return false;
     }
     private void check(Kind k) throws Dav.Problem {
@@ -149,6 +149,13 @@ final class ResourceSync {
             }
             check(k);
             return rows.length()!=cloud.size();
+        },legacy->{
+            for(Item item:parse(k,legacy,local).values()) {
+                check(k);
+                Source source=local.get(item.id());
+                if(source!=null) dav.publishResource(item,source.file());
+                else dav.copyResource(item);
+            }
         });
     }
 

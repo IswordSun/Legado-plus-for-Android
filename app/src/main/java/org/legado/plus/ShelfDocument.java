@@ -24,12 +24,23 @@ final class ShelfDocument {
     // allocated once. Chunked responses grow on demand, without toByteArray().
     private static final class Buffer extends ByteArrayOutputStream {
         Buffer(int capacity) { super(capacity); }
+        ShelfDocument rules() throws IOException,JSONException {
+            try(JsonReader in=new JsonReader(new InputStreamReader(
+                    new ByteArrayInputStream(buf,0,count),UTF_8.newDecoder()))) {
+                validateSources(in);
+                check(in.peek()==JsonToken.END_DOCUMENT);
+                ShelfDocument doc=new ShelfDocument();
+                doc.original=buf;
+                doc.sourceEnd=count;
+                return doc;
+            }
+        }
         ShelfDocument parse() throws JSONException {
             Reader reader=new InputStreamReader(new ByteArrayInputStream(buf,0,count),UTF_8.newDecoder());
             return ShelfDocument.parse(reader,buf,count);
         }
     }
-    static ShelfDocument read(InputStream in,long length) throws IOException,JSONException {
+    static ShelfDocument read(InputStream in,long length,boolean rulesOnly) throws IOException,JSONException {
         if(length>LIMIT) throw new Dav.Problem("同步文件超出 Kindle 兼容上限");
         Buffer bytes=new Buffer(length>0?(int)length:8192);
         byte[] chunk=new byte[8192];
@@ -39,7 +50,7 @@ final class ShelfDocument {
             bytes.write(chunk,0,n);
         }
         if(length>=0 && bytes.size()!=length) throw new EOFException("Incomplete shelf");
-        return bytes.parse();
+        return rulesOnly?bytes.rules():bytes.parse();
     }
 
     private static void check(boolean ok) throws JSONException {
@@ -212,18 +223,21 @@ final class ShelfDocument {
         if(json.getBytes(UTF_8).length>LOCAL_LIMIT) throw new Dav.Problem("分组数据超出 Kindle 的 4 MiB 上限，已保留原记录");
         return json;
     }
-    Dav.Body merge(GroupData groups,SourceSync sources) throws Exception {
-        boolean changed=groups!=null && data.merge(groups,true);
-        Dav.Body rules=sources==null ? null : sources.merge(SourceRule.parse(original,sourceStart,sourceEnd,true));
-        if(!changed && rules==null) return null;
+    static GroupData group(String text) throws Exception {
+        try(JsonReader in=new JsonReader(new StringReader(text))) {
+            ShelfDocument doc=new ShelfDocument();
+            doc.organization(in,false);
+            check(in.peek()==JsonToken.END_DOCUMENT);
+            return doc.data;
+        }
+    }
+
+    Dav.Body originalRules() {
+        int count=sourceEnd-sourceStart;
+        return new Dav.Body(count,out->out.write(original,sourceStart,count));
+    }
+    Dav.Body mergeRules(SourceSync sources) throws Exception {
         check(original!=null && sourceEnd>sourceStart);
-        byte[] prefix=("{\"organization\":"+encode(data)+",\"sources\":").getBytes(UTF_8);
-        int count=rules==null?sourceEnd-sourceStart:rules.length;
-        return new Dav.Body(prefix.length+count+1,out->{
-            out.write(prefix);
-            if(rules==null) out.write(original,sourceStart,count);
-            else rules.writer.write(out);
-            out.write('}');
-        });
+        return sources==null?null:sources.merge(SourceRule.parse(original,sourceStart,sourceEnd,true));
     }
 }

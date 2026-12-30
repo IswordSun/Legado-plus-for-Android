@@ -78,20 +78,13 @@ final class CoverSync {
 
     private Map<String,Change<String>> edits() throws Exception {
         Map<String,Change<String>> known=new LinkedHashMap<>();
-        boolean pending=false;
         synchronized(CloudCovers.class) {
             for(String id:books.keySet()) {
                 String value=prefs.getString("value:"+id,"");
                 Change<String> entry=new Change<>(prefs.getLong("revision:"+id,0),value.isEmpty()?null:value);
                 before.put(id,entry);
                 if(entry.revision>0 && prefs.contains("value:"+id)) known.put(id,entry);
-                pending|=prefs.getBoolean("pending:"+id,false);
             }
-        }
-        if(!pending) {
-            // A restored server snapshot can lag behind a previously acknowledged choice.
-            Map<String,Change<String>> seen=parse(dav.read(EDITS));
-            if(known.entrySet().stream().noneMatch(e->e.getValue().wins(seen.get(e.getKey())))) return seen;
         }
         return parse(dav.sync(EDITS,"{}",doc->{
             checkAccount();
@@ -110,6 +103,11 @@ final class CoverSync {
                 updated=true;
             }
             return updated;
+        },legacy->{
+            for(Change<String> entry:parse(legacy).values()) {
+                checkAccount();
+                if(entry.value!=null) dav.thumbnail(entry.value);
+            }
         }));
     }
 
@@ -139,7 +137,12 @@ final class CoverSync {
     }
 
     private JSONObject originals() throws Exception {
-        JSONObject doc=validate(dav.read(ORIGINALS));
+        JSONObject doc=validate(dav.sync(ORIGINALS,"{}",rows->{ validate(rows); return false; },legacy->{
+            for(Iterator<String> keys=validate(legacy).keys();keys.hasNext();) {
+                checkAccount();
+                dav.thumbnail(legacy.getString(keys.next()));
+            }
+        }));
         Map<String,String> added=new LinkedHashMap<>();
         int count=0;
         String next=null;
@@ -209,10 +212,7 @@ final class CoverSync {
         attempted.add(digest);
         try {
             checkAccount();
-            String encoded=dav.scalar("cover_thumbnail_"+digest);
-            if(encoded==null || encoded.length()>((CloudCovers.MAX+2)/3)*4 || encoded.length()%4!=0)
-                throw new IOException("thumbnail length");
-            CloudCovers.store(c,account,digest,Base64.getDecoder().decode(encoded),false);
+            CloudCovers.store(c,account,digest,dav.thumbnail(digest),false);
             changed=true;
             return true;
         } catch(Exception unavailable) { failed=true; return false; }

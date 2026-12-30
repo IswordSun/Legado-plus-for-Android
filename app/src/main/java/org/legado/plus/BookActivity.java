@@ -1161,6 +1161,8 @@ public final class BookActivity extends Page implements RichPage.Actions {
         int width=scroll.screenWidth(),height=scroll.screenHeight();
         int inset=layoutStyle.inset(this,width);
         float size=layoutStyle.em(this);
+        android.text.TextPaint legacyPaint=android.os.Build.VERSION.SDK_INT<35 && !fixed
+                ?new android.text.TextPaint(prose.getPaint()):null;
         var columns=pageIndex.columns(this,book,width,height,layoutStyle,simplify);
         menu.show(false);
         ready=false;
@@ -1227,7 +1229,14 @@ public final class BookActivity extends Page implements RichPage.Actions {
                     String label=part.label(i,name);
                     headers[i]=convert?Lexicon.readerText(this,label):label;
                 }
-                CharSequence display=view.displayedText(this,simplify);
+                CharSequence displayed=view.displayedText(this,simplify);
+                boolean justify=!fixed && !view.full && !view.vertical;
+                if(justify && legacyPaint!=null) {
+                    legacyPaint.setTypeface(layoutStyle.face(this));
+                    legacyPaint.setTextSize(size);
+                    displayed=ProseAlignment.legacy(displayed,legacyPaint,width-2*inset);
+                }
+                CharSequence display=displayed;
                 List<Marks.Entry> saved=readMarks();
                 runOnUiThread(()->{
                     if(request!=generation || isDestroyed() || isFinishing()) return;
@@ -1322,6 +1331,7 @@ public final class BookActivity extends Page implements RichPage.Actions {
                     title.setVisibility(view.heading.isEmpty()?View.GONE:View.VISIBLE);
                     titleGap.setVisibility(view.heading.isEmpty()?View.GONE:View.INVISIBLE);
                     style=layoutStyle;
+                    ProseAlignment.apply(prose,justify);
                     typography.setVisibility(fixed || view.full?View.GONE:View.VISIBLE);
                     if(fixed || view.full) {
                         contents.setPadding(0,0,0,0);

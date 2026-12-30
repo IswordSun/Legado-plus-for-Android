@@ -8,7 +8,9 @@
 
 在手机上读书，换到 [Kindle](https://github.com/IswordSun/Legado-plus-for-Kindle) 接着读。
 
-[下载安卓版](https://github.com/IswordSun/Legado-plus-for-Android/releases/latest) · [更新说明](CHANGELOG-0.1.4.md) · Android 8.0 及以上的 ARM64 手机。已安装的用户可在「我的 → 在线升级」更新。
+[下载安卓版](https://github.com/IswordSun/Legado-plus-for-Android/releases/latest) · [更新说明](CHANGELOG-0.1.5.md) · Android 8.0 及以上的 ARM64 手机。已安装的用户可在「我的 → 在线升级」更新。
+
+使用 WebDAV 的读者请先完成同步并备份，再将手机和 Kindle 分别升级到安卓 0.1.5 和 Kindle 0.7.6 或更新版本。[查看迁移说明](CHANGELOG-0.1.5.md#跨设备同步)
 
 - **本地阅读**　支持无加密的 TXT、EPUB、MOBI、AZW3、FB2、FBZ、HTML、DOCX、RTF、PDF 和 CBZ。支持竖排 EPUB、脚注、插图和固定版式跨页阅读。
 - **PDF 和漫画**　点阅读菜单里的「页面」可跳页、适合宽度或裁剪白边。PDF 支持分级目录。有文字层的 PDF 还可以离线查找，点结果即可在原页看到高亮。CBZ 按文件名自然排序。

@@ -304,10 +304,13 @@ final class Marks {
     static boolean merge(Context c,String account,JSONObject remote) throws Exception {
         validateDomain(remote);
         List<Books.Book> books=new Books(c).list();
-        // Include synced online titles before the first chapter has been loaded.
-        // A manual exchange must make their notes available without another DAV read.
-        for(Books.Book candidate:CloudShelf.available(c,new ArrayList<>(books),false))
-            if(candidate.cloud && candidate.id.startsWith("cloud://")) books.add(candidate);
+        // Cloud-only originals have a stable local:// hash before download.
+        // Keep their marks available after a manual sync with auto-sync off.
+        if(account.equals(DavAccount.get(c).id)) {
+            for(Books.Book candidate:CloudShelf.available(c,new ArrayList<>(books),false))
+                if(candidate.cloud && (candidate.id.startsWith("cloud://") || candidate.id.matches(LOCAL)))
+                    books.add(candidate);
+        }
         synchronized(Marks.class) {
             JSONObject cloud=remote.getJSONObject("books");
             SharedPreferences.Editor edits=store(c).edit();
@@ -321,7 +324,7 @@ final class Marks {
                 validateRevisions(live,b.id.startsWith("local://")?b.id:null,false);
                 JSONObject row=cloud.optJSONObject(id);
                 if(row==null) row=new JSONObject().put("binding",b.binding()).put("marks",new JSONObject());
-                else if(b.cloud) {
+                else if(b.cloud && b.id.startsWith("cloud://")) {
                     // validateDomain already matched the source + URL to this ID.
                     check(!"local-book".equals(row.getJSONObject("binding").getString("source")));
                 } else {
