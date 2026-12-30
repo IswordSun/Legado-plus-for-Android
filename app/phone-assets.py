@@ -20,6 +20,15 @@ with zipfile.ZipFile(apk) as bundle:
     libs = {f"lib/{abi}/libplus{part}.so" for part in ("mobi", "pages", "reader")}
     if {p for p in bundle.namelist() if p.startswith("lib/")} != libs:
         sys.exit("Unexpected native reader libraries")
+    # A release should not contain this builder's absolute paths.
+    local_paths = {Path(__file__).resolve().parents[1], Path.home() / ".cargo"}
+    for key in ("CARGO_HOME", "KINDLE_ROOT", "PLUS_PARSER_BUILD"):
+        if os.environ.get(key):
+            local_paths.add(Path(os.environ[key]).resolve())
+    for name in libs:
+        data = bundle.read(name)
+        if any(os.fsencode(path) + b"/" in data for path in local_paths if path.parent != path):
+            sys.exit(f"Local build path in {name}")
     if any(p.endswith((".crt", ".key", ".jks", "/local.xml")) for p in bundle.namelist()):
         sys.exit("Unexpected lab assets")
     if any(name.startswith("assets/stories/") for name in bundle.namelist()):

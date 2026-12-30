@@ -64,8 +64,24 @@ if [[ ! -s "$converter" || "$src/libmobi-reflow.patch" -nt "$converter" || "$src
   mv "$dir/helper" "$converter"
 fi
 bash build-native.sh "$cc" "$out" "$KINDLE_ROOT"
-export RUSTFLAGS="-C linker=rust-lld -C relocation-model=pic -C target-feature=+crt-static -C link-arg=-z -C link-arg=max-page-size=16384"
-cargo build --locked --release --target "$target"
+(
+  # Generated modules use absolute paths. Apply the shared registry mapping too,
+  # and put the mappings in Cargo's fingerprint to invalidate older artifacts.
+  wrapper="$KINDLE_ROOT/scripts/remap-worker-rustc.sh"
+  if [[ "${RUSTC_WRAPPER:-}" != "$wrapper" ]]; then
+    export KL_WORKER_RUSTC_WRAPPER="${RUSTC_WRAPPER-${CARGO_BUILD_RUSTC_WRAPPER:-}}"
+    export RUSTC_WRAPPER="$wrapper"
+  fi
+  export KL_WORKER_SOURCE_DIR="$(cd "$KINDLE_ROOT" && pwd -P)"
+  export KL_WORKER_TARGET_DIR="$(cd "$base" && pwd -P)/target"
+  flags=(-C linker=rust-lld -C relocation-model=pic -C target-feature=+crt-static
+         -C link-arg=-z -C link-arg=max-page-size=16384
+         "--remap-path-prefix=$(pwd -P)=/legado-plus/parser"
+         "--remap-path-prefix=$KL_WORKER_SOURCE_DIR=/kindle-legado/source"
+         "--remap-path-prefix=$KL_WORKER_TARGET_DIR=/cargo/target")
+  export CARGO_ENCODED_RUSTFLAGS="$(IFS=$'\x1f'; printf '%s' "${flags[*]}")"
+  cargo build --locked --release --target "$target"
+)
 cp "$base/target/$target/release/plus-reader" "$dest/libplusreader.so"
 pages="$dest/libpluspages.so"
 for input in "$KINDLE_ROOT/scripts/build-pages.sh" "$src"/mupdf-*.patch "$native"/{page_decoder.c,fixed_epub_page.*,fixed_page_limits.h} build.sh \
