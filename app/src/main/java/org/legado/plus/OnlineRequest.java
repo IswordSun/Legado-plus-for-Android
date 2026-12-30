@@ -26,7 +26,11 @@ final class OnlineRequest {
     private static final Set<String> HEADERS=new HashSet<>(Arrays.asList(
             "user-agent","accept","accept-language","content-type","referer","origin","x-requested-with","range"));
     final String url,body;
-    private OnlineRequest(String url,String body) { this.url=url; this.body=body; }
+    private final JSONObject metadata;
+    private OnlineRequest(String url,String body) { this(url,body,null); }
+    private OnlineRequest(String url,String body,JSONObject info) {
+        this.url=url; this.body=body; metadata=info;
+    }
 
     // Download workers and link previews each own their connections. Cancelling
     // one must never disconnect a reader, search, DAV or another preview.
@@ -55,6 +59,9 @@ final class OnlineRequest {
             HttpURLConnection conn=connection;
             if(conn!=null) abort.execute(conn::disconnect);
         }
+        void end(HttpURLConnection conn) {
+            if(connection==conn) connection=null;
+        }
         void begin(HttpURLConnection conn) throws IOException {
             if(refusal!=null) throw refusal;
             connection=conn;
@@ -77,8 +84,23 @@ final class OnlineRequest {
         if(Thread.currentThread().isInterrupted() || transfer!=null && transfer.cancelled)
             throw new InterruptedIOException("已取消");
     }
+    private static final Pattern CHOICES=Pattern.compile("<[^<>]*,[^<>]*>");
+    private static final Pattern PAGE_NAME=Pattern.compile("\\b(?:page|searchPage)\\b");
+    private static final Pattern PAGE_FIELD=Pattern.compile("\\{\\{\\s*(?:page|searchPage)\\s*\\}\\}");
+    private static boolean scripted(String input) {
+        // A literal simple URL can stay on the fast path. Send legacy
+        // placeholders and structured POST templates through the shared lexer.
+        if(input.contains("searchKey") || input.contains("searchPage") || input.contains("\"js\"")
+                || input.contains("}}={{") || input.contains("{{") && OPTIONS.matcher(input).find()) return true;
+        String simple=VARIABLE.matcher(input).replaceAll("");
+        String value=simple.toLowerCase(Locale.ROOT);
+        return value.contains("@js:") || value.contains("<js>") ||
+                simple.contains("{{") || simple.contains("{page}") || simple.contains("{key}") ||
+                CHOICES.matcher(simple).find();
+    }
     static boolean paged(String value) {
-        return value.matches("(?s).*\\{\\{\\s*(?:page|searchPage)\\s*\\}\\}.*") || value.contains("searchPage");
+        return PAGE_FIELD.matcher(value).find() || CHOICES.matcher(value).find()
+                || scripted(value) && PAGE_NAME.matcher(value).find();
     }
     private static String expand(String raw,String key,int page,Charset charset,boolean json) throws IOException {
         String word=json?Wire.quote(key):URLEncoder.encode(key,charset.name()).replace("+","%20");
@@ -92,11 +114,14 @@ final class OnlineRequest {
         }
         m.appendTail(next);
         String value=next.toString();
-        if(value.contains("{{") || value.contains("<js>") || value.contains("@js:"))
-            throw new Problem("这个书源需要脚本生成请求，暂不支持");
+        // Check the template, not the user's expanded text. The latter
+        // can legitimately contain a literal delimiter in a JSON value.
+        String template=VARIABLE.matcher(raw).replaceAll("");
+        if(template.contains("{{") || template.contains("<js>") || template.contains("@js:"))
+            throw new Problem("书源链接含有未解析的脚本");
         return value;
     }
-    private static URL target(String base,String link) throws IOException {
+    static URL target(String base,String link) throws IOException {
         try {
             String value=link.trim().replace(" ","%20");
             if(value.isEmpty() || value.indexOf('\\')>=0 || value.indexOf('\r')>=0 || value.indexOf('\n')>=0)
@@ -117,12 +142,59 @@ final class OnlineRequest {
             return u;
         } catch(MalformedURLException invalid) { throw new Problem("书源返回的链接无效"); }
     }
+    // Some source scripts encode a small JSON argument object in a data:
+    // link. Only accept that shape. Never navigate to a data URI, run it,
+    // or forward its options as headers or as the destination of a request.
+    private static String dataArgument(String link) throws Problem {
+        try {
+            if(link.length()>=4096) throw new IllegalArgumentException();
+            Link encoded=new Link(link,true);
+            if(encoded.options.length()!=0 &&
+                    (encoded.options.length()!=1 || !(encoded.options.opt("type") instanceof String type)
+                     || !type.matches("[A-Za-z0-9_.-]{1,64}"))) throw new IllegalArgumentException();
+            String address=encoded.address;
+            int comma=address.indexOf(',');
+            if(comma<1 || !address.substring(0,comma).matches("data:(?:application/json|[a-zA-Z][a-zA-Z0-9_.-]{0,63});base64"))
+                throw new IllegalArgumentException();
+            String base64=address.substring(comma+1);
+            if(!base64.matches("[a-zA-Z0-9+/]+={0,2}")) throw new IllegalArgumentException();
+            byte[] decoded=android.util.Base64.decode(base64,android.util.Base64.DEFAULT);
+            JSONTokener reader=new JSONTokener(UTF_8.newDecoder().decode(ByteBuffer.wrap(decoded)).toString());
+            if(!(reader.nextValue() instanceof JSONObject) || reader.nextClean()!=0) throw new IllegalArgumentException();
+            return Wire.hex(decoded);
+        } catch(Exception invalid) { throw new Problem("书源的内嵌链接无效"); }
+    }
     static String resolve(String base,String link) throws IOException {
+        if(link.startsWith("data:")) {dataArgument(link);return link;}
         Matcher m=OPTIONS.matcher(link);
         String value=m.find()?target(base,link.substring(0,m.start())).toString()+link.substring(m.start())
                 :target(base,link).toString();
         if(value.getBytes(UTF_8).length>=4096) throw new Problem("书源链接过长");
         return value;
+    }
+    // Anchors share one HTTP response. POST options still distinguish two pages
+    // on the same URL, including literal hashes in a JSON body.
+    static String pageKey(String request) { return pageKey(request,null); }
+
+    // A response URL never carries the rule's POST parameters. As on Kindle,
+    // substitute only the address after a redirect, retaining the request options.
+    static String pageKey(String request,String landed) {
+        Matcher options=OPTIONS.matcher(request);
+        boolean specified=options.find();
+        String address=landed!=null?landed:(specified?request.substring(0,options.start()):request);
+        int hash=address.indexOf('#');
+        if(hash>=0) address=address.substring(0,hash);
+        if(!specified) return address;
+        String raw=request.substring(options.end()).trim();
+        try { return address+","+Wire.canonical(new JSONObject(raw)); }
+        catch(JSONException invalid) { return address+","+raw; }
+    }
+
+    static boolean hasFragment(String url) {
+        int hash=url.indexOf('#');
+        if(hash<0) return false;
+        Matcher options=OPTIONS.matcher(url);
+        return !options.find() || hash<options.start();
     }
     static boolean sameOrigin(String a,String b) throws IOException {
         URL first=target(a,a), second=target(a,b);
@@ -133,7 +205,7 @@ final class OnlineRequest {
     }
     // Store only opaque account-scoped keys and absolute deadlines. A request
     // for a cached chapter/picture never reaches this network-only gate.
-    private static final class Backoff {
+    static final class Backoff {
         private static final long DEFAULT_MS=30_000L;
         private final SharedPreferences deadlines;
         private final String owner;
@@ -241,7 +313,7 @@ final class OnlineRequest {
                 throw new Problem("请使用公网书源");
         }
     }
-    private static Charset encoding(String name) throws IOException {
+    static Charset encoding(String name) throws IOException {
         try {
             return Charset.forName(name.equalsIgnoreCase("gb2312") || name.equalsIgnoreCase("gbk")?"GB18030":name);
         } catch(IllegalArgumentException bad) { throw new Problem("书源指定的文字编码不受支持"); }
@@ -294,11 +366,13 @@ final class OnlineRequest {
         if(expected>=0 && expected!=data.size()) throw partial();
     }
 
-    private static String read(HttpURLConnection c,Charset fallback,long expected,boolean review) throws IOException {
+    private static String read(HttpURLConnection c,Charset fallback,long expected,boolean review,boolean script) throws IOException {
         ByteArrayOutputStream data=new ByteArrayOutputStream();
-        readInto(c,expected,data,review?2*1024*1024:MAX_RESPONSE,review?"评论超过 2 MiB":"书源单页超过 8 MiB");
-        byte[] bytes=data.toByteArray();
-        String header=c.getContentType();
+        if(script) readInto(c,expected,data,4*1024*1024,"书源脚本单次响应超过 4 MiB");
+        else readInto(c,expected,data,review?2*1024*1024:MAX_RESPONSE,review?"评论超过 2 MiB":"书源单页超过 8 MiB");
+        return decode(data.toByteArray(),fallback,c.getContentType());
+    }
+    static String decode(byte[] bytes,Charset fallback,String header) throws IOException {
         Matcher charset=CHARSET.matcher(header==null?"":header);
         Charset actual=fallback;
         if(charset.find()) actual=encoding(charset.group(1));
@@ -323,7 +397,7 @@ final class OnlineRequest {
         }
     }
 
-    private static final class Link {
+    static final class Link {
         final String address;
         final JSONObject options;
         Link(String link,boolean strict) throws JSONException {
@@ -402,9 +476,62 @@ final class OnlineRequest {
         } finally { temp.delete(); }
     }
 
+    // The shared response object exposes only public metadata to JS.
+    static JSONObject responseInfo(HttpURLConnection conn,int code) throws JSONException {
+        JSONArray headers=new JSONArray();
+        for(String key:new String[]{"content-type","content-language","date","last-modified","cache-control"}) {
+            String value=conn.getHeaderField(key);
+            if(value!=null && value.length()<=512) headers.put(new JSONArray().put(key).put(value));
+        }
+        String message=switch(code) {
+            case 200 -> "OK";
+            case 201 -> "Created";
+            case 204 -> "No Content";
+            case 206 -> "Partial Content";
+            case 404 -> "Not Found";
+            case 410 -> "Gone";
+            default -> "";
+        };
+        return new JSONObject().put("code",code).put("headers",headers).put("message",message)
+                .put("ms",0).put("cookies",new JSONArray());
+    }
     static OnlineRequest get(Context c,JSONObject rule,SourceRule source,String link,String keyword,int page)
             throws IOException {
+        if(source!=null && keyword.isEmpty() && link.startsWith("data:")) {
+            Transfer transfer=background.get();
+            if(transfer!=null && transfer.linkPreview) throw new Problem("分享链接不能使用内嵌请求");
+            return new OnlineRequest(link,dataArgument(link));
+        }
         return request(c,rule,source,link,keyword,page,null,null,null);
+    }
+
+    static JSONObject inlinePage(Context c,SourceRule source,JSONObject spec) throws IOException {
+        Transfer transfer=background.get();
+        if(transfer!=null && transfer.linkPreview) throw new Problem("分享链接不能使用内嵌请求");
+        try {
+            String base=SourceSessions.origin(c,source);
+            Link link=new Link(spec.getString("url"),true);
+            JSONObject opts=link.options;
+            String verb=spec.getString("method");
+            if(!verb.equals("connect")) {
+                if(opts.length()>0 || !Arrays.asList("head","get","post").contains(verb))
+                    throw new Problem("书源脚本请求格式无效");
+                opts.put("method",verb);
+                if(verb.equals("post")) opts.put("body",spec.getString("body"));
+            }
+            if(!spec.isNull("headers") && !spec.getString("headers").trim().isEmpty()) {
+                JSONObject extra=new JSONObject(spec.getString("headers"));
+                JSONObject h=opts.isNull("headers") ? new JSONObject() : new JSONObject(opts.getString("headers"));
+                for(Iterator<String> it=extra.keys();it.hasNext();) {
+                    String key=it.next();
+                    h.put(key,extra.getString(key));
+                }
+                opts.put("headers",h);
+            }
+            String request=link.address+(opts.length()==0?"":","+opts);
+            OnlineRequest reply=request(c,new JSONObject(source.json()),source,request,"",1,null,null,null,null,base);
+            return reply.metadata.put("body",reply.body).put("url",reply.url);
+        } catch(JSONException invalid) { throw new Problem("书源内嵌请求无效"); }
     }
 
     // Rules have already been expanded by the parser. No source headers,
@@ -427,14 +554,37 @@ final class OnlineRequest {
 
     private static OnlineRequest request(Context c,JSONObject rule,SourceRule source,String link,String keyword,int page,
                                          File cover,String imagePage,JSONObject reviewPlan,ByteArrayOutputStream icon) throws IOException {
+        return request(c,rule,source,link,keyword,page,cover,imagePage,reviewPlan,icon,null);
+    }
+
+    private static OnlineRequest request(Context c,JSONObject rule,SourceRule source,String link,String keyword,int page,
+                                         File cover,String imagePage,JSONObject reviewPlan,ByteArrayOutputStream icon,
+                                         String inlineOrigin) throws IOException {
         boolean review=reviewPlan!=null;
         check();
         try {
             if(review && OPTIONS.matcher(link).find()) throw new Problem("评论链接不能包含请求选项");
-            Link spec=new Link(link,cover!=null);
-            JSONObject options=spec.options;
             Transfer transfer=background.get();
             boolean preview=transfer!=null && transfer.linkPreview;
+            boolean interactive=source!=null && !preview && !review && cover==null;
+            Backoff backoff=new Backoff(c);
+            Object sourceHeaders=rule.opt("header");
+            boolean dynamicHeader=sourceHeaders instanceof String && (
+                    sourceHeaders.toString().trim().startsWith("@js:") ||
+                    sourceHeaders.toString().trim().startsWith("<js>"));
+            // Only a keyword search can execute the authored searchUrl. Links
+            // returned by a server or passed from a share intent stay data.
+            boolean buildSearch=interactive && !keyword.isEmpty() && scripted(link);
+            if(interactive && (buildSearch || dynamicHeader)) {
+                JSONObject args=new JSONObject().put("search",buildSearch).put("key",keyword).put("page",page);
+                JSONObject plan=SourceScriptState.parse(c,backoff.owner,source,"request",source.json(),
+                        source.item.url,args.toString(),null);
+                if(buildSearch) link=plan.getString("link");
+                if(dynamicHeader) sourceHeaders=plan.getJSONObject("headers");
+                check();
+            } else if(dynamicHeader) sourceHeaders=null;
+            Link spec=new Link(link,cover!=null || buildSearch || inlineOrigin!=null);
+            JSONObject options=spec.options;
             if(preview && (options.has("body") || options.has("headers") ||
                     !"GET".equalsIgnoreCase(options.optString("method","GET"))))
                 throw new Problem("分享链接不能包含自定义请求");
@@ -444,13 +594,17 @@ final class OnlineRequest {
             Charset charset=review && reviewPlan.optBoolean("legacyHtml")?encoding("GB18030"):
                     cover!=null?UTF_8:encoding(options.optString("charset","UTF-8"));
             String method=options.optString("method","GET").toUpperCase(Locale.ROOT);
-            if(!method.equals("GET") && (cover!=null || !method.equals("POST"))) throw new Problem("暂不支持该请求方式");
-            URL url=target(source==null?"":source.item.url,review?link:expand(link,keyword,page,charset,false));
+            if(!method.equals("GET") && !(inlineOrigin!=null && method.equals("HEAD")) && (cover!=null || !method.equals("POST"))) throw new Problem("暂不支持该请求方式");
+            String base=inlineOrigin!=null?inlineOrigin:source==null?"":source.item.url;
+            URL url=target(base,review || inlineOrigin!=null?link:expand(link,keyword,page,charset,false));
+            if(inlineOrigin!=null && !sameOrigin(inlineOrigin,url.toString()))
+                throw new Problem("书源的内嵌请求必须与原站同源");
             Map<String,String> headers=new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
             headers.put("User-Agent","Mozilla/5.0 (Linux; Android) LegadoPlus/1.0");
             // A page may link to an unrelated image host. Never forward any
             // source-specific header to it, even on the very first request.
             String origin=rule.optString("bookSourceUrl","");
+            if(interactive && source.formLogin()) origin=SourceSessions.origin(c,source);
             if(review && reviewPlan.has("referer")) {
                 String ref=reviewPlan.getString("referer");
                 if(!sameOrigin(url.toString(),ref)) throw new Problem("评论来源不匹配");
@@ -462,20 +616,43 @@ final class OnlineRequest {
                 catch(IOException nonWebSourceId) { /* A logical source ID has no trusted origin. */ }
             }
             if(allowHeaders) {
-                headers(headers,rule.opt("header"));
+                if(!dynamicHeader || sameOrigin(origin,url.toString())) headers(headers,sourceHeaders);
+                if(dynamicHeader && interactive && sourceHeaders instanceof JSONObject extra &&
+                        sameOrigin(origin,url.toString())) {
+                    if(extra.length()>32) throw new Problem("书源请求头过多");
+                    for(Iterator<String> keys=extra.keys();keys.hasNext();) {
+                        String name=keys.next();
+                        if(!name.regionMatches(true,0,"X-",0,2)) continue;
+                        String value=extra.getString(name);
+                        FormSession.validate(name,value);
+                        if(!value.isEmpty()) headers.put(name,value);
+                    }
+                }
                 headers(headers,options.opt("headers"));
+                if(inlineOrigin!=null && !options.isNull("headers")) {
+                    JSONObject extra=new JSONObject(options.getString("headers"));
+                    if(extra.length()>32) throw new Problem("书源请求头过多");
+                    for(Iterator<String> it=extra.keys();it.hasNext();) {
+                        String name=it.next();
+                        if(!name.regionMatches(true,0,"X-",0,2)) continue;
+                        String value=extra.getString(name);
+                        FormSession.validate(name,value);
+                        headers.put(name,value);
+                    }
+                }
             }
             if(cover!=null || !"GET".equals(method)) headers.remove("Range");
             String range=headers.get("Range");
             if(range!=null && (!REQUEST_RANGE.matcher(range).matches() || range.endsWith("=-")))
                 throw new Problem("书源请求的字节范围无效");
-            String raw=options.optString("body","").trim();
+            String raw=options.optString("body","");
+            if(inlineOrigin==null) raw=raw.trim();
             boolean json=raw.startsWith("{") || raw.startsWith("[");
-            byte[] payload=expand(raw,keyword,page,charset,json).getBytes(charset);
+            byte[] payload=(inlineOrigin==null?expand(raw,keyword,page,charset,json):raw).getBytes(charset);
             if(payload.length>1024*1024) throw new Problem("书源请求内容过大");
-            Backoff backoff=new Backoff(c);
             SourceRule eligible=preview || cover!=null?null:source;
             SourceSessions session=eligible==null?null:SourceSessions.forRequest(c,backoff.owner,eligible,url);
+            boolean recovered=false;
             for(int hop=0;hop<=5;hop++) {
                 check();
                 if(imagePage!=null && !sameOrigin(imagePage,url.toString()))
@@ -497,6 +674,9 @@ final class OnlineRequest {
                     backoff.admit(c,transfer);
                     for(Map.Entry<String,String> h:headers.entrySet()) conn.setRequestProperty(h.getKey(),h.getValue());
                     if(session!=null) session.attach(conn);
+                    boolean renewable=hop==0 && session!=null && interactive && inlineOrigin==null
+                            && imagePage==null && icon==null && range==null && method.equals("GET") && payload.length==0;
+                    String sent=renewable?conn.getRequestProperty("Cookie"):null;
                     if(imagePage!=null) {
                         conn.setRequestProperty("Referer",imagePage);
                         conn.setRequestProperty("Accept","image/*");
@@ -509,15 +689,34 @@ final class OnlineRequest {
                         conn.setFixedLengthStreamingMode(payload.length);
                         try(OutputStream out=conn.getOutputStream()) { out.write(payload); }
                     }
-                    int code=conn.getResponseCode();
+                    int code;
+                    try {
+                        code=conn.getResponseCode();
+                    } catch(IOException noResponse) {
+                        // A lookup may test reachability while building a search
+                        // URL. Preserve code 0 only for a dropped read before
+                        // the status line. Never mask TLS or body failures.
+                        check();
+                        if(inlineOrigin==null || method.equals("POST") ||
+                                noResponse instanceof javax.net.ssl.SSLException ||
+                                noResponse instanceof InterruptedIOException ||
+                                noResponse instanceof UnknownHostException) throw noResponse;
+                        if(transfer!=null) transfer.unavailable();
+                        JSONObject empty=new JSONObject().put("code",0).put("message","").put("ms",0)
+                                .put("headers",new JSONArray()).put("cookies",new JSONArray());
+                        return new OnlineRequest(url.toString(),"",empty);
+                    }
                     if(session!=null) session.receive(conn);
                     if(code==301 || code==302 || code==303 || code==307 || code==308) {
+                        if(inlineOrigin!=null && (code==307 || code==308) && method.equals("POST"))
+                            throw new Problem("已停止重复提交书源请求");
                         if(icon!=null || review && reviewPlan.has("referer")) throw new Problem("评论接口发生跳转");
                         String location=conn.getHeaderField("Location");
                         if(location==null) break;
                         URL next=target(url.toString(),location);
-                        if(code==303 || code==301 || code==302) method="GET";
+                        if((code==303 || code==301 || code==302) && !method.equals("HEAD")) method="GET";
                         if(!sameOrigin(url.toString(),next.toString())) {
+                            if(inlineOrigin!=null) throw new Problem("已停止书源内嵌请求跨站跳转");
                             if(review) throw new Problem("已停止跨站评论跳转");
                             if(method.equals("POST")) throw new Problem("书源要求跨站提交，已停止访问");
                             headers.clear();
@@ -535,15 +734,25 @@ final class OnlineRequest {
                     }
                     if(code==429) throw backoff.received(conn,transfer);
                     if(code==401 || code==403) {
+                        if(code==401 && renewable && session.recover(c,backoff.owner,eligible,url,sent,backoff,transfer)) {
+                            recovered=true;
+                            continue;
+                        }
+                        if(code==401 && recovered && hop==1) session.expire(c,backoff.owner,eligible);
                         Problem refusal=code==401?SourceSessions.challenge(c,backoff.owner,eligible,url,null):null;
                         if(refusal==null) refusal=new Problem("书源要求登录或拒绝访问");
                         if(transfer!=null) transfer.refusal=refusal;
                         throw refusal;
                     }
+                    // A missing optional item in ajaxAll has a status but no
+                    // page. It must not mask an authorization or server error.
+                    if(inlineOrigin!=null && (code==404 || code==410))
+                        return new OnlineRequest(url.toString(),"",responseInfo(conn,code));
                     if(code<200 || code>=300) {
                         if(transfer!=null && (code>=500 || code==408)) transfer.unavailable();
                         throw new Problem("书源请求失败（HTTP "+code+"）");
                     }
+                    if(method.equals("HEAD")) return new OnlineRequest(url.toString(),"",responseInfo(conn,code));
                     long expected=expectedBytes(conn,code,headers.get("Range"));
                     if(icon!=null) {
                         if(code!=200) throw partial();
@@ -556,21 +765,55 @@ final class OnlineRequest {
                         if(transfer!=null) transfer.outages=0;
                         return null;
                     }
-                    OnlineRequest result=new OnlineRequest(url.toString(),read(conn,charset,expected,review));
+                    String body=read(conn,charset,expected,review,inlineOrigin!=null);
+                    // A few sites report a rejected login inside a successful
+                    // HTTP reply. Use the same strict envelope as Kindle. Skip
+                    // the extra parser process for ordinary pages and books.
+                    boolean errorCandidate=code==200 && eligible!=null && eligible.item.loginHost!=null
+                            && body.length()<=8192 && body.trim().startsWith("{")
+                            && (body.contains("401") || body.contains("\\u"));
+                    boolean hasCheck=!rule.isNull("loginCheckJs") && !rule.optString("loginCheckJs").trim().isEmpty();
+                    if(eligible!=null && !review && (errorCandidate || hasCheck) && sameOrigin(origin,url.toString())) {
+                        // A rule can ask the user to log in for many reasons. Only the
+                        // strict response envelope permits an automatic retry.
+                        boolean expired=errorCandidate &&
+                                OnlineParser.parse(c,"loginError","","",body).optBoolean("required");
+                        boolean required=expired;
+                        if(!required && hasCheck) {
+                            JSONObject checked=OnlineParser.parse(c,"checkedPage",eligible.json(),url.toString(),body,
+                                    responseInfo(conn,code).put("device",SourceScriptState.device(c,backoff.owner,eligible)).toString(),
+                                    null,ScriptHost.libraries(c,backoff.owner,eligible));
+                            required=checked.optBoolean("required");
+                            if(!required) body=checked.getString("body");
+                        }
+                        if(required) {
+                            if(renewable && expired && session.recover(c,backoff.owner,eligible,url,sent,backoff,transfer)) {
+                                recovered=true;
+                                continue;
+                            }
+                            if(expired && recovered && hop==1) session.expire(c,backoff.owner,eligible);
+                            Problem needed=SourceSessions.challenge(c,backoff.owner,eligible,url,null);
+                            if(needed==null) needed=new Problem("书源要求登录，请在书源管理中检查登录方式");
+                            if(transfer!=null) transfer.refusal=needed;
+                            throw needed;
+                        }
+                    }
+                    OnlineRequest result=new OnlineRequest(url.toString(),body,inlineOrigin==null?null:responseInfo(conn,code));
                     if(transfer!=null) transfer.outages=0;
                     return result;
-                } catch(Problem | OnlineArt.TooLarge expected) { throw expected; }
+                } catch(Problem | OnlineArt.TooLarge | OnlineParser.Problem expected) { throw expected; }
                 catch(IOException network) {
                     if(transfer!=null) transfer.unavailable();
                     throw network;
                 } finally {
                     if(transfer==null) foreground.decrementAndGet();
-                    else transfer.connection=null;
+                    else transfer.end(conn);
                     conn.disconnect();
                 }
             }
             throw new Problem("书源重定向次数过多");
-        } catch(Problem | OnlineArt.TooLarge expected) { throw expected; }
+        } catch(OnlineParser.Problem problem) { throw new Problem(problem.getMessage()); }
+        catch(Problem | OnlineArt.TooLarge expected) { throw expected; }
         catch(SocketTimeoutException timeout) { throw new Problem("书源响应超时，请重试"); }
         catch(IOException io) { check(); throw new Problem("无法连接书源，请检查网络后重试"); }
         catch(Exception bad) { throw new Problem("书源请求格式暂不支持"); }

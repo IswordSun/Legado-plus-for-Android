@@ -31,7 +31,7 @@ public final class CatalogActivity extends Page implements ProgressPanel.Reader 
     private SharedPreferences prefs;
     private LinearLayout body;
     private WebView web;
-    private TextView status;
+    private CatalogNavigation navigation;
     private CatalogTransfers transfers;
     private CatalogSearch bookSearch;
     private CatalogLibrary downloads;
@@ -61,7 +61,7 @@ public final class CatalogActivity extends Page implements ProgressPanel.Reader 
         tool(bar,"back","返回",this::onBackPressed);
         add(bar,line(comics?"Kmoe 漫画":"Z-Library",19,INK,true),0,AUTO,1);
         if(!settings) {
-            tool(bar,"read","站点首页",()->web.loadUrl(origin+"/"));
+            tool(bar,"read","站点首页",()->navigation.open(origin+"/"));
             tool(bar,"tune","站点设置",()->transfers.leave(()->{ fromBrowser=true; setup(); }));
         }
         body.addView(bar);
@@ -155,7 +155,7 @@ public final class CatalogActivity extends Page implements ProgressPanel.Reader 
                 if(q.isEmpty() || q.equals(".") || q.equals("..")) { text.setError("请输入关键词"); return; }
                 hideKeyboard(text);
                 web.requestFocus();
-                web.loadUrl(comics?origin+"/list.php?s="+Uri.encode(q):bookSearch.address(q));
+                navigation.open(comics?origin+"/list.php?s="+Uri.encode(q):bookSearch.address(q));
             };
             text.setOnEditorActionListener((v,action,event)->{
                 if(action!=EditorInfo.IME_ACTION_SEARCH) return false;
@@ -173,11 +173,9 @@ public final class CatalogActivity extends Page implements ProgressPanel.Reader 
                 search.addView(bookSearch.button);
             }
             body.addView(search);
-            status=line(origin,13,SUB,false);
-            status.setPadding(dp(16),0,dp(16),dp(8));
-            body.addView(status);
-            rule(body);
             web=new WebView(this);
+            navigation=new CatalogNavigation(this,body,web,origin);
+            rule(body);
             WebViewCompat.setProfile(web,profile);
             web.setSaveEnabled(false);
             WebSettings s=web.getSettings();
@@ -188,12 +186,12 @@ public final class CatalogActivity extends Page implements ProgressPanel.Reader 
             s.setDomStorageEnabled(true);
             WebViewCompat.getProfile(web).getCookieManager().setAcceptThirdPartyCookies(web,false);
             add(body,web,FULL,0,1);
-            transfers=new CatalogTransfers(this,prefs,owner,key,origin,profile,status,body);
+            transfers=new CatalogTransfers(this,prefs,owner,key,origin,profile,navigation.status,body);
             CatalogTransfers current=transfers;
             web.setWebViewClient(new Site(origin));
             web.setDownloadListener((link,agent,disposition,mime,length)->current.offer(link,disposition,mime));
             bindDownloads(web,current);
-            web.loadUrl(origin+"/");
+            navigation.open(origin+"/");
         } catch(RuntimeException unavailable) {
             setup();
             message("请先更新 Android 系统 WebView 再打开站点");
@@ -290,7 +288,7 @@ public final class CatalogActivity extends Page implements ProgressPanel.Reader 
                 }
                 if(OnlineRequest.sameOrigin(site,link)) return false;
             } catch(IOException ignored) {}
-            status.setText("仅支持本站浏览和图书直链");
+            navigation.status.setText("仅支持本站浏览和图书直链");
             return true;
         }
         @Override public WebResourceResponse shouldInterceptRequest(WebView view,WebResourceRequest req) {
@@ -307,7 +305,7 @@ public final class CatalogActivity extends Page implements ProgressPanel.Reader 
         @Override public void onPageStarted(WebView view,String url,android.graphics.Bitmap icon) {
             if(view==web) {
                 transfers.newDocument();
-                status.setText("正在打开  "+site);
+                navigation.started(url);
             }
         }
         @Override public void doUpdateVisitedHistory(WebView view,String url,boolean reload) {
@@ -315,13 +313,13 @@ public final class CatalogActivity extends Page implements ProgressPanel.Reader 
         }
         @Override public void onPageFinished(WebView view,String url) {
             if(view==web && bookSearch!=null) bookSearch.detect(view,url);
-            if(view==web && status.getText().toString().startsWith("正在打开")) status.setText(site);
+            if(view==web) navigation.finished(url);
         }
         @Override public void onReceivedError(WebView v,WebResourceRequest req,WebResourceError err) {
-            if(v==web && req.isForMainFrame()) status.setText("无法打开，请检查站点地址和网络");
+            if(v==web) navigation.error(req,0);
         }
         @Override public void onReceivedHttpError(WebView v,WebResourceRequest req,WebResourceResponse resp) {
-            if(v==web && req.isForMainFrame()) status.setText("站点返回 "+resp.getStatusCode()+"，可从站点首页搜索");
+            if(v==web) navigation.error(req,resp.getStatusCode());
         }
     }
 
@@ -399,6 +397,7 @@ public final class CatalogActivity extends Page implements ProgressPanel.Reader 
     }
     private void release() {
         closeOpening();
+        if(navigation!=null) { navigation.reset(); navigation=null; }
         if(bookSearch!=null) { bookSearch.close(); bookSearch=null; }
         if(transfers!=null) { transfers.close(); transfers=null; }
         if(web==null) return;

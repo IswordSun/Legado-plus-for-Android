@@ -130,7 +130,7 @@ final class Sync {
     static void request(Context context) {
         Context c=context.getApplicationContext();
         DavAccount a=DavAccount.get(c);
-        if(a.id.isEmpty() || !a.auto || a.httpBlocked() ||
+        if(a.id.isEmpty() || !a.auto || !a.hasContent() || a.httpBlocked() ||
                 !queued.compareAndSet(false,true)) return;
         IO.execute(()->{
             queued.set(false);
@@ -208,12 +208,13 @@ final class Sync {
         Context app=c.getApplicationContext();
         IO.execute(()->run(app,done));
     }
-    static void configure(Context c,String url,String user,String secret,boolean allowHttp,boolean auto,boolean library,boolean annotations,boolean stats,boolean groups,boolean sources,Done done) {
+    static void configure(Context c,String url,String user,String secret,boolean allowHttp,boolean auto,boolean library,boolean annotations,boolean stats,boolean groups,boolean sources,
+                          boolean fonts,boolean dictionaries,Done done) {
         Context app=c.getApplicationContext();
         IO.execute(()->{
             try {
                 boolean first=DavAccount.get(app).id.isEmpty();
-                DavAccount.save(app,url,user,secret,allowHttp,auto,library,annotations,stats,groups,sources);
+                DavAccount.save(app,url,user,secret,allowHttp,auto,library,annotations,stats,groups,sources,fonts,dictionaries);
                 if(first) adoptOffline(app);
             } catch(Exception e) {
                 diagnostic("configure",e);
@@ -250,6 +251,15 @@ final class Sync {
     private static void run(Context c,Done done) {
         CompletableFuture<String> covers=CompletableFuture.completedFuture("");
         DavAccount account=DavAccount.get(c);
+        if(!account.id.isEmpty() && !account.hasContent()) {
+            String saved="设置已保存，当前未选择同步内容";
+            if(done!=null) {
+                DavAccount.prefs(c).edit().putString("status",saved).apply();
+                main.post(()->done.complete(null,saved,true));
+            }
+            return;
+        }
+        CompletableFuture<String> resources=ResourceSync.sync(c,account,done!=null);
         String message;
         boolean ok=false;
         try {
@@ -261,7 +271,7 @@ final class Sync {
             // annotations or an original file transfer succeeding.
             Exception shelfError=null;
             String statsError=null,groupError=null;
-            try { shelf.exchange(); }
+            try { if(account.library || account.annotations) shelf.exchange(); }
             catch(Exception e) { shelfError=e; }
             int sourceConflicts=0;
             if(account.groups || account.sources) try {
@@ -309,19 +319,19 @@ final class Sync {
         lastFailed=!ok;
         if(!account.id.isEmpty()) DavAccount.prefs(c).edit().putString("status",message)
                 .putLong("refresh",android.os.SystemClock.elapsedRealtimeNanos()).apply();
-        if(done!=null) {
-            String status=message;
-            boolean success=ok;
-            // Manual sync reports cover completion without blocking the reader's DAV queue.
-            covers.thenAccept(summary->{
-                boolean partial=success && !summary.isEmpty();
-                String result=partial?status+" · "+summary:status;
-                if(partial && account.id.equals(DavAccount.get(c).id) &&
-                        status.equals(DavAccount.prefs(c).getString("status","")))
-                    DavAccount.prefs(c).edit().putString("status",result).apply();
-                main.post(()->done.complete(null,result,success));
-            });
-        }
+        String status=message;
+        boolean success=ok;
+        // Background file transfers do not hold up opening a book or saving progress.
+        CompletableFuture<String> thumbnails=done==null?CompletableFuture.completedFuture(""):covers;
+        thumbnails.thenAccept(summary->resources.thenAccept(problem->{
+            String base=success && !problem.isEmpty()?"部分同步未完成":status;
+            String result=base+(success && !summary.isEmpty()?" · "+summary:"")+
+                    (problem.isEmpty()?"":" · "+problem);
+            if(!result.equals(status) && account.id.equals(DavAccount.get(c).id) &&
+                    status.equals(DavAccount.prefs(c).getString("status","")))
+                DavAccount.prefs(c).edit().putString("status",result).apply();
+            if(done!=null) main.post(()->done.complete(null,result,success && problem.isEmpty()));
+        }));
     }
     // Never log exception messages or a URI. Both can contain account data.
     private static void diagnostic(String stage,Exception e) {

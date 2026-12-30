@@ -24,7 +24,9 @@
 - 手机书源登录使用 [AndroidX WebKit 1.12.1](https://developer.android.com/jetpack/androidx/releases/webkit#1.12.1) 管理独立的 WebView 配置，采用 [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0)。
 
 - [Legado plus for Kindle](https://github.com/IswordSun/Legado-plus-for-Kindle) 的阅读解析、渲染源码和构建补丁保存在 [parser/shared](parser/shared/)。安卓构建使用此目录的快照，包含本次跨端开发中的变更。
-- [在线书源解析器](parser/src/online/) 中的 HTML、JSONPath、正则及规则拆分代码沿用 Kindle 版对 [Legado Tauri reader-core](https://github.com/FanhuaAwA/legado/tree/d9f1890a160055bb95739a13a010e800966aeadd/crates/reader-core) 的适配。原作者为 Legado Tauri Contributors，保留 [MIT 许可与版权声明](parser/src/online/LICENSE-MIT.txt)。安卓端另接入分阶段解析、进程通信和资源限制。
+- [在线书源解析器](parser/src/online/) 中的 HTML、JSONPath、正则及规则拆分代码沿用 Kindle 版对 [Legado Tauri reader-core](https://github.com/FanhuaAwA/legado/tree/d9f1890a160055bb95739a13a010e800966aeadd/crates/reader-core) 的适配。原作者为 Legado Tauri Contributors，保留 [MIT 许可与版权声明](parser/shared/engine/rules/LICENSE-MIT.txt)。两端共用[选择器、列表规则、登录表单、脚本变量、旧脚本处理和请求模板](parser/shared/engine/rules/)。安卓端另接入分阶段解析、进程通信、设备内的登录和缓存存储及资源限制。
+- 书源脚本用到的简繁转换沿用 Kindle 版的 [Quick Chinese Transfer 词典及阅读排除词](parser/shared/engine/data/README.md)，附带上游说明、Apache 2.0 和 GPL 3.0 许可文本。
+- 安卓端通过 [rquickjs 0.7.0](https://github.com/DelSkayn/rquickjs) 运行本地解析脚本。原始版权声明与许可见 [rquickjs](parser/NOTICE-rquickjs.txt) 和 [QuickJS](parser/NOTICE-QuickJS.txt)。
 - MOBI 与 AZW3 转换使用 [libmobi 0.12](https://github.com/bfabiszewski/libmobi/tree/v0.12)，固定版式使用 [MuPDF](https://mupdf.com/)。构建脚本会下载并校验相应源码。
 - SVG 绘制使用 [resvg](https://github.com/linebender/resvg)，位图解码使用 [stb_image](parser/shared/native/core/vendor/stb_image.h)。Rust 依赖版本见 [解析器锁文件](parser/Cargo.lock) 和 [矢量渲染锁文件](parser/shared/engine/vector/Cargo.lock)。
 - 二维码解码使用 [ZXing Core 3.5.3](https://github.com/zxing/zxing/tree/zxing-3.5.3)，采用 [Apache-2.0](https://github.com/zxing/zxing/blob/zxing-3.5.3/LICENSE)。
@@ -32,3 +34,7 @@
 - [内置词典](app/src/main/assets/lexicon/cedict-NOTICE.txt) 取自 MDBG 发布的 CC-CEDICT（2026-12-04），按简体词头整理为压缩 TSV，词典数据沿用 CC BY-SA 4.0。繁简字表取自 [OpenCC 1.1.9](https://github.com/BYVoid/OpenCC/blob/ver.1.1.9/data/dictionary/TSCharacters.txt)，保留每字首个候选，见 [Apache-2.0 许可](app/src/main/assets/lexicon/opencc-LICENSE.txt)。
 
 各第三方组件保留原作者的版权声明及各自的许可条款。
+
+## 扩展区汉字
+
+Legado Rare Han 是 GlyphWiki Project 的 HanaMinB 字体子集，按 Hanazono Font License 使用。见[字体来源与许可](app/src/main/assets/fonts/LegadoRareHan-NOTICE.txt)。两端共用 Kindle 工程的 `scripts/subset-rare-han.py` 生成的字库。

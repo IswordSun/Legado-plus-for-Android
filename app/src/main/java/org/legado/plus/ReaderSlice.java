@@ -10,6 +10,8 @@ import org.json.JSONObject;
 /** Bounded display window. Navigation, selections and bookmarks retain full chapter coordinates. */
 final class ReaderSlice {
     private static final int CHARS=24000, PICTURES=20;
+    static final int COLUMN_CHARS=2048;
+    record Window(int previous,int start,int limit,int following) {}
     final String text;
     final int previous,next;
     private final int start,sourceLength;
@@ -39,6 +41,15 @@ final class ReaderSlice {
     }
 
     ReaderSlice(TxtPosition p,JSONObject data,int at,int begin,int end,boolean skipBlank) {
+        this(p,data,at,begin,end,skipBlank,null);
+    }
+
+    ReaderSlice(TxtPosition p,JSONObject data,int at,int begin,int end,boolean skipBlank,
+                Window window) {
+        if(window!=null) {
+            begin=window.start();
+            end=window.limit();
+        }
         String body=p.body;
         sourceLength=body.length();
         BitSet cuts=hiddenText(p,data);
@@ -55,18 +66,20 @@ final class ReaderSlice {
         int used=0;
         for(int i=0;images!=null && i<images.length();i++) {
             JSONObject image=images.optJSONObject(i);
-            if(image==null) continue;
+            if(image==null || image.has("glyphEm")) continue;
             int src=p.offset(image.optInt("start",-1));
             if(src>=0 && unhide(visible(src))==src) positions[used++]=visible(src);
         }
         Arrays.sort(positions,0,used);
         int target=visible(Math.max(0,Math.min(at,body.length())));
+        boolean vertical=RichPage.vertical(p,data,at);
+        int capacity=vertical?COLUMN_CHARS:CHARS;
         // Keep the raw spine for WebDAV and selection coordinates. Only bound
         // the display to section anchors that are safe paragraph boundaries.
         int prev=-1,left=visible(begin),right,k=0;
         if(end>0) size=visible(end);
         while(true) {
-            right=Math.min(size,left+CHARS);
+            right=Math.min(size,left+capacity);
             while(k<used && positions[k]<left) k++;
             if(k+PICTURES<used && positions[k+PICTURES]>left)
                 right=Math.min(right,positions[k+PICTURES]);
@@ -75,6 +88,17 @@ final class ReaderSlice {
                 for(int j=right-1;j>=floor;j--) {
                     if(body.charAt(unhide(j))=='\n') {right=j+1;break;}
                 }
+                if(vertical && images!=null) {
+                    // A 1em seal can represent a multi-character source range.
+                    // Never split that replacement between consecutive windows.
+                    int raw=unhide(right);
+                    for(int i=0;i<images.length();i++) {
+                        JSONObject row=images.optJSONObject(i);
+                        if(row==null) continue;
+                        int a=p.offset(row.optInt("start",-1)),b=p.offset(row.optInt("end",-1));
+                        if(a<raw && raw<b && a>=0 && visible(a)>left) {right=visible(a);break;}
+                    }
+                }
                 if(right>left+1 && Character.isLowSurrogate(body.charAt(unhide(right)))) right--;
             }
             if(right>=size || target<right) break;
@@ -82,8 +106,8 @@ final class ReaderSlice {
             left=right;
         }
         start=left;
-        previous=prev<0?-1:unhide(prev);
-        next=right>=size?-1:unhide(right);
+        previous=prev>=0?unhide(prev):window==null?-1:window.previous();
+        next=right<size?unhide(right):window==null?-1:window.following();
         String plain;
         if(hidden.length==0) plain=body.substring(left,right);
         else {
@@ -97,7 +121,26 @@ final class ReaderSlice {
             }
             plain=result.toString();
         }
-        text=illustrate(p,plain,art);
+        text=illustrate(p,vertical?columnIndents(body,plain):plain,art);
+    }
+
+    // A legacy U+E5E5 pair at the beginning of a Chinese paragraph represents
+    // two fullwidth spaces. Check the source across window edges and change
+    // only the displayed cells, never the text used for bookmarks or sync.
+    private String columnIndents(String body,String plain) {
+        StringBuilder result=null;
+        for(int i=plain.indexOf('\ue5e5');i>=0;i=plain.indexOf('\ue5e5',i+1)) {
+            int first=unhide(start+i);
+            if(first>0 && body.charAt(first-1)=='\ue5e5') first--;
+            if((first>0 && body.charAt(first-1)!='\n') || first+2>=body.length() ||
+                    body.charAt(first+1)!='\ue5e5') continue;
+            int next=body.codePointAt(first+2);
+            if(!(next>=0x3400 && next<=0x9fff || next>=0x20000 && next<=0x323af) &&
+                    "「『（《〈【“‘([{".indexOf(next)<0) continue;
+            if(result==null) result=new StringBuilder(plain);
+            result.setCharAt(i,'\u3000');
+        }
+        return result==null?plain:result.toString();
     }
 
     private static BitSet blankLines(TxtPosition p,JSONArray art,BitSet cuts) {

@@ -21,7 +21,13 @@ final class ReaderFind {
     static final int MAX_HITS=8192, MAX_QUERY=128, BATCH=512;
     record Hit(int chapter,int start,int end,String document,String excerpt,int from,int to,String title) {}
     // Keep only the range between searches. Never pin a parsed spine in the scan.
-    record Section(int chapter,int number,int start,int end,String document) {}
+    record Section(int chapter,int number,int start,int end,String document,ChapterStops.Span span) {
+        static Section at(int chapter,TxtPosition page,ChapterStops stops,ChapterStops.Section parts,int offset) {
+            int slot=parts.slot(offset),number=parts.number(slot),end=parts.next(slot);
+            return new Section(chapter,number,slot==0?0:parts.points[slot],
+                    end<0?page.body.length():end,page.document,stops.span(chapter,number));
+        }
+    }
     Section section;
     private record Gap(int start,int end) {}
     private static final class Batch {
@@ -72,13 +78,23 @@ final class ReaderFind {
                 current.online.catalog.equals(book.online.catalog));
     }
 
-    int units() { return section==null?chapters:1; }
+    int units() { return section==null?chapters:section.span.limit()-section.span.first(); }
+
+    // A preview can jump between files without leaving the search scope.
+    void relocate(Section here) {
+        if(section.equals(here)) return;
+        if(here!=null && section.chapter!=here.chapter && section.number==here.number &&
+                section.span.equals(here.span)) section=here;
+        else reset(here);
+    }
 
     String coverage() {
         if(pdf) return scanned+" / "+chapters+" 页";
         // The parser resumes at a physical document. The exact number of TOC
         // sections is known only after resolving anchors in the last document.
         if(book.rich && !done) return (100L*scanned/Math.max(1,chapters))+"%";
+        if(book.rich && stops!=null && stops.directoryCount()>0)
+            return stops.directoryCount()+" / "+stops.directoryCount()+" 章";
         return (scanned+extraSections)+" / "+(chapters+extraSections)+" 章";
     }
 
@@ -137,7 +153,8 @@ final class ReaderFind {
                     if(done) { running=false;worker=null; }
                     changed.run();
                 });
-                if(scope==null) collect(text,begin,kept,publish);
+                if(scope==null || scope.span.limit()-scope.span.first()>1)
+                    collect(text,begin,kept,publish,scope,currentPage,currentData);
                 else {
                     verify();
                     if(currentPage==null || !currentPage.document.equals(scope.document))
@@ -186,19 +203,25 @@ final class ReaderFind {
         if(online) book.online.requireCurrent(app);
     }
 
-    private void collect(String text,int start,int kept,Consumer<Batch> sink) throws IOException {
+    private void collect(String text,int start,int kept,Consumer<Batch> sink,
+                         Section scope,TxtPosition current,JSONObject data) throws IOException {
         Pattern pattern=new Pattern(text);
-        int i=start;
-        while(i<chapters) {
+        int first=scope==null?0:scope.span.first(),lastFile=scope==null?chapters:scope.span.limit();
+        if(scope!=null && (current==null || !current.document.equals(scope.document)))
+            throw new IOException("正文已变化");
+        int i=first+start;
+        while(i<lastFile) {
             verify();
             // Release the decoder's document store and renew its CPU budget regularly.
-            int limit=Math.min(chapters,i+(pdf?64:BATCH));
+            int limit=Math.min(lastFile,i+(pdf?64:BATCH));
             Batch batch=new Batch();
             long last=SystemClock.uptimeMillis();
             try(Books.SearchSession session=book.rich?books.openSearch(book):null) {
                 for(;i<limit;i++) {
                     check();
-                    if(book.fixed(i) && !pdf) batch.skipped++;
+                    if(scope!=null && i==scope.chapter) {
+                        pattern.match(i,current,data,batch,MAX_HITS-kept,scope.start,scope.end,ChapterStops.Ranges.SINGLE);
+                    } else if(book.fixed(i) && !pdf) batch.skipped++;
                     else try {
                         JSONObject doc=online?books.cachedPage(book,i):session==null?null:session.page(i);
                         if(online && doc==null) batch.missing++;
@@ -208,7 +231,15 @@ final class ReaderFind {
                             if(raw==null) throw new IOException("无正文");
                             TxtPosition p=new TxtPosition(book.id,book.address(i),titles.get(i),raw,book.rich,false);
                             ChapterStops.Ranges parts=pdf?ChapterStops.Ranges.SINGLE:stops.ranges(i,p,doc);
-                            pattern.match(i,p,doc,batch,MAX_HITS-kept,0,p.body.length(),parts);
+                            if(scope!=null && stops.shared(i)) {
+                                // Never include the preceding section if an anchor is unresolved.
+                                int slot=0;
+                                while(parts.numbers!=null && slot<parts.numbers.length &&
+                                        parts.numbers[slot]!=scope.number) slot++;
+                                if(parts.numbers==null || slot==parts.numbers.length) batch.skipped++;
+                                else pattern.match(i,p,doc,batch,MAX_HITS-kept,parts.points[slot],
+                                        parts.next(slot)<0?p.body.length():parts.next(slot),parts);
+                            } else pattern.match(i,p,doc,batch,MAX_HITS-kept,0,p.body.length(),parts);
                             batch.extraSections+=parts.points.length-1;
                         }
                     } catch(InterruptedIOException interrupted) {
@@ -222,7 +253,7 @@ final class ReaderFind {
                     if(i+1==limit || now-last>=120) {
                         check();
                         verify();
-                        batch.scanned=i+1;
+                        batch.scanned=i+1-first;
                         kept+=batch.hits.size();
                         sink.accept(batch);
                         batch=new Batch();

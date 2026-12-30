@@ -18,6 +18,62 @@ fn main() {
     }
     println!("cargo:rustc-link-search=native={native}");
     let out = PathBuf::from(env::var("OUT_DIR").unwrap());
+    // Absolute paths preserve the shared HTML module's relative Jsoup import.
+    let mut modules = String::new();
+    for name in ["html", "jsonpath", "rule_analyzer", "list", "web_auth"] {
+        let path = engine
+            .join(format!("rules/{name}.rs"))
+            .canonicalize()
+            .unwrap();
+        println!("cargo:rerun-if-changed={}", path.display());
+        modules.push_str(&format!(
+            "#[allow(dead_code)] #[path = {path:?}] mod {name};\n"
+        ));
+    }
+    println!(
+        "cargo:rerun-if-changed={}",
+        engine.join("jsoup.rs").display()
+    );
+    println!(
+        "cargo:rerun-if-changed={}",
+        engine.join("java_regex.rs").display()
+    );
+    fs::write(out.join("source_modules.rs"), modules).unwrap();
+    let engine = engine.canonicalize().unwrap();
+    let mut scripts = String::new();
+    for (name, file) in [
+        ("login_form", "rules/login_form.rs"),
+        ("login_response", "rules/login_response.rs"),
+        ("legacy_script", "rules/legacy_script.rs"),
+        ("url_script", "rules/url_script.rs"),
+        ("script_request", "script_request.rs"),
+        ("script_dates", "script_dates.rs"),
+        ("android_chinese", "android_chinese.rs"),
+        ("script_store", "rules/script_store.rs"),
+        ("script_value", "rules/script_value.rs"),
+        ("script_selectors", "script_selectors.rs"),
+    ] {
+        let path = engine.join(file);
+        println!("cargo:rerun-if-changed={}", path.display());
+        scripts.push_str(&format!("#[path = {path:?}] mod {name};\n"));
+    }
+    println!("cargo:rerun-if-changed={}", engine.join("script_request.js").display());
+    let http = engine.join("script_http.js");
+    println!("cargo:rerun-if-changed={}", http.display());
+    scripts.push_str(&format!(
+        "const RESPONSE_HELPERS: &str = include_str!({http:?});\n"
+    ));
+    println!("cargo:rerun-if-changed={}",engine.join("rules/script_library.rs").display());
+    let prelude = engine.join("rules/script_prelude.js");
+    println!("cargo:rerun-if-changed={}", prelude.display());
+    println!(
+        "cargo:rerun-if-changed={}",
+        engine.join("script_selectors.js").display()
+    );
+    scripts.push_str(&format!(
+        "const PRELUDE: &str = include_str!({prelude:?});\n"
+    ));
+    fs::write(out.join("script_modules.rs"), scripts).unwrap();
     let read = |name: &str| {
         let path = engine.join(name);
         println!("cargo:rerun-if-changed={}", path.display());
@@ -50,6 +106,15 @@ fn main() {
         !covers::decodes_at_limit(&bytes, budget) { return Err("unsupported EPUB image".into()); }
 "#,
     );
+    // A Kindle-only migration for old grayscale shelf thumbnails calls its
+    // device page decoder. Android already reads the original member above.
+    if let Some(start) = epub.find("pub(super) fn scaled_cover(") {
+        let end = start
+            + epub[start..]
+                .find("pub(super) fn cover_file(")
+                .expect("EPUB cover extraction entry");
+        epub.replace_range(start..end, "");
+    }
     epub.push_str(
         r#"
 impl Publication {

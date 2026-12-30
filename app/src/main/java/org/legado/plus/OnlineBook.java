@@ -21,6 +21,7 @@ final class OnlineBook {
     private final int count;
     private List<String> titles,links;
     private Map<String,Integer> indices;
+    private Set<String> pageAliases;
     private final File index;
     private Map<Integer,String> volumes;
     private final BitSet unread;
@@ -86,6 +87,7 @@ final class OnlineBook {
         titles=Collections.unmodifiableList(names);
         links=urls;
         indices=ordinals;
+        pageAliases=null;
     }
     void prepare(JSONArray rows) throws JSONException { index(rows); }
     // A serial may have grown since the shelf was saved. Only the
@@ -152,6 +154,23 @@ final class OnlineBook {
         return links.get(i);
     }
     int index(String link) throws IOException { titles(); return indices.getOrDefault(link,-1); }
+    // Pagination compares HTTP requests. Keep raw URLs untouched for progress,
+    // bookmarks and cache keys. Only multi-page chapters need this extra index.
+    synchronized boolean hasChapterPage(String key) throws IOException {
+        titles();
+        if(indices.containsKey(key)) return true;
+        if(pageAliases==null) {
+            Set<String> aliases=new HashSet<>();
+            for(String link:links) {
+                if(link.indexOf('#')<0 && link.indexOf(',')<0) continue;
+                String alias=OnlineRequest.pageKey(link);
+                if(!link.equals(alias)) aliases.add(alias);
+            }
+            pageAliases=aliases;
+        }
+        return pageAliases.contains(key);
+    }
+
     // The reader loads the title table on its I/O thread before showing marks.
     synchronized String loadedLink(int i) {
         if(links==null || i<0 || i>=count) throw new IllegalStateException("章节尚未加载");

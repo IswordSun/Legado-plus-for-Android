@@ -1,5 +1,5 @@
 // Legado Tauri d9f1890 (MIT, see LICENSE-MIT.txt), adapted in Legado plus for Kindle and Android.
-#[path = "kindle_jsoup.rs"]
+#[path = "../jsoup.rs"]
 mod jsoup;
 
 use scraper::{ElementRef, Html, Selector};
@@ -1002,6 +1002,19 @@ fn xpath_string_results<'a>(
             .filter(|text| !text.trim().is_empty())
             .collect()
     })
+}
+
+pub(super) fn select_xpath_links(node: XPathNode<'_>, xpath: &str) -> Vec<String> {
+    xpath_string_results(node, xpath, XPATH_LIST_OPERATORS, |node| {
+        node.string_value()
+    })
+}
+
+pub fn select_xpath(html: &str, xpath: &str) -> Vec<String> {
+    with_xpath_root(html, |node| {
+        xpath_string_results(node, xpath, XPATH_LIST_OPERATORS, xpath_node_text)
+    })
+    .unwrap_or_default()
 }
 
 fn xpath_field<'a>(

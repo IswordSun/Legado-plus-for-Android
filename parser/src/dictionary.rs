@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! One dictionary in a private staging directory. No Android catalog state,
 //! source URI or path outside this directory is needed by the worker.
+#[path = "../shared/engine/reading_formats.rs"]
+mod reading_formats;
+
 use crate::Result;
 use flate2::read::MultiGzDecoder;
 use serde_json::json;
@@ -69,6 +72,32 @@ fn build(dir: &Path, filename: &str) -> Result<()> {
         .and_then(|s| s.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
+    if filename == "source.kld" {
+        let mut file = File::options()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(&source)?;
+        if !file.metadata()?.is_file() {
+            return Err(ImportError::Integrity.into());
+        }
+        let count = reading_formats::check_dictionary(&mut file)?;
+        let mut meta = NamedTempFile::new_in(dir)?;
+        serde_json::to_writer(&mut meta, &json!({"name":"","count":count,"skipped":0}))?;
+        meta.as_file().sync_all()?;
+        // Android may reject hard links even inside the app's own directory.
+        // Reserve a new name, then move the validated file without copying it.
+        let output = dir.join("dictionary.kld");
+        File::create_new(&output)?;
+        if let Err(err) = fs::rename(&source, &output) {
+            let _ = fs::remove_file(output);
+            return Err(err.into());
+        }
+        if let Err(err) = meta.persist_noclobber(dir.join("dictionary.json")) {
+            let _ = fs::remove_file(output);
+            return Err(err.into());
+        }
+        return Ok(());
+    }
     let mut staged = NamedTempFile::new_in(dir)?;
     staged.write_all(&[0; 12])?;
     let mut builder = Builder {
@@ -165,6 +194,33 @@ mod import_tests {
             bytes.extend(len.to_le_bytes());
         }
         assert_eq!(data, bytes);
+        Ok(())
+    }
+
+    #[test]
+    fn cloud_dictionary_checks_the_index_before_installing() -> Result<()> {
+        let origin = tempdir()?;
+        fs::write(origin.path().join("words.tsv"), "blue\t蓝色\nsea\t海洋\n")?;
+        assert_eq!(run(origin.path(), "words.tsv"), Ok(()));
+        let bytes = fs::read(origin.path().join("dictionary.kld"))?;
+        let received = tempdir()?;
+        let root = received.path();
+        let incoming = root.join("source.kld");
+        for i in [0, 4, 8, 12, bytes.len() - 32, bytes.len() - 8, bytes.len() - 1] {
+            let mut damaged = bytes.clone();
+            damaged[i] ^= 1;
+            fs::write(&incoming, damaged)?;
+            assert_eq!(run(root, "source.kld"), Err(DAMAGED));
+            assert!(!root.join("dictionary.kld").exists());
+            assert!(!root.join("dictionary.json").exists());
+        }
+        fs::write(&incoming, &bytes)?;
+        assert_eq!(run(root, "source.kld"), Ok(()));
+        check(root, "", 0, &["blue\t蓝色", "sea\t海洋"])?;
+        // Repeated installation cannot replace a live dictionary.
+        fs::write(&incoming, &bytes)?;
+        assert!(run(root, "source.kld").is_err());
+        assert_eq!(fs::read(root.join("dictionary.kld"))?, bytes);
         Ok(())
     }
 

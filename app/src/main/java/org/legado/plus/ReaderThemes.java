@@ -83,9 +83,14 @@ final class ReaderThemes implements ReaderThemePanel.Actions {
                 page.runOnUiThread(()->{
                     importing=false;
                     if(page.isFinishing() || page.isDestroyed()) return;
+                    boolean supplement=LocalFonts.isSupplement(LocalFonts.name(page,id));
+                    if(supplement) {
+                        if(page instanceof BookActivity reader) reader.refreshColumnGlyphs();
+                        page.message("已启用竖排生僻字补字，正文字体不变");
+                    }
                     if(panel!=null) panel.importedFont(id);
                     else if(draft!=null) pendingFont=id;
-                    else page.message("字体已导入，可在正文字体中选择");
+                    else if(!supplement) page.message("字体已导入，可在正文字体中选择");
                 });
             } catch(Exception invalid) {
                 page.runOnUiThread(()->{

@@ -17,6 +17,7 @@ import java.util.ArrayList;
 final class ReaderViewport extends ScrollView {
     interface Actions {
         boolean selecting();
+        boolean dismissColumnSelection();
         void turn(boolean forward);
         void edge(boolean forward);
         void scrolled();
@@ -44,7 +45,23 @@ final class ReaderViewport extends ScrollView {
         setOverScrollMode(OVER_SCROLL_NEVER);
     }
 
+    boolean vertical;
+    // Keep the same stage and toolbar parent in both modes. A centred viewport
+    // with exchanged axes fills the physical page after the 90-degree rotation.
+    @Override protected void onMeasure(int widthSpec,int heightSpec) {
+        if(vertical) super.onMeasure(heightSpec,widthSpec);
+        else super.onMeasure(widthSpec,heightSpec);
+    }
+
+    int screenWidth() { return vertical?getHeight():getWidth(); }
+    int screenHeight() { return vertical?getWidth():getHeight(); }
+
     void configure(boolean paged,boolean fixed) {
+        float rotation=vertical?90:0;
+        if(getRotation()!=rotation) {
+            setRotation(rotation);
+            requestLayout();
+        }
         this.fixed=fixed;
         this.paged=paged && !fixed;
         int pad=paged || fixed?0:barHeight;
@@ -116,6 +133,14 @@ final class ReaderViewport extends ScrollView {
         return range(pages,slice,from,until).count();
     }
 
+    record ColumnFit(int lastStart,int pages) {}
+
+    static ColumnFit columns(Layout body,int room) {
+        ArrayList<Sheet> pages=new ArrayList<>();
+        split(pages,null,0,body,0,room);
+        return new ColumnFit(pages.get(pages.size()-1).start,pages.size());
+    }
+
     private static void split(ArrayList<Sheet> sheets,Layout h,int headingTop,Layout layout,int bodyTop,int room) {
         int lines=layout.getLineCount();
         int end=layout.getText().length();
@@ -138,8 +163,9 @@ final class ReaderViewport extends ScrollView {
         for(int i=0;i<lines;i++) {
             int y=bodyTop+layout.getLineTop(i);
             int next=bodyTop+layout.getLineBottom(i);
-            // A gap is needed only when both lines share the page.
-            if(spacing!=null) next-=spacing.after(layout.getText(),layout.getLineEnd(i));
+            // A trailing newline creates an empty layout line. The last
+            // visible line still has line spacing even at text.length().
+            if(spacing!=null && i+1<layout.getLineCount()) next-=spacing.after(layout.getLineEnd(i));
             if(next>firstY+room && y>firstY) {
                 // A heading may be followed by a very tall illustration.
                 sheets.add(new Sheet(firstY,limit,firstChar,layout.getLineStart(i)));
@@ -204,7 +230,7 @@ final class ReaderViewport extends ScrollView {
         Sheet sheet=sheets.get(index);
         int saved=canvas.save();
         canvas.clipRect(0,sheet.top,getWidth(),sheet.bottom);
-        if(topBar!=null) {
+        if(topBar!=null && !vertical) {
             int top=getScrollY()+topBar.getBottom();
             int bottom=getScrollY()+(bottomBar==null?getHeight():bottomBar.getTop());
             canvas.clipRect(0,edge(body,edge(heading,top,true),true),getWidth(),edge(body,edge(heading,bottom,false),false));
@@ -248,6 +274,7 @@ final class ReaderViewport extends ScrollView {
         int what=e.getActionMasked();
         if(what==MotionEvent.ACTION_DOWN) {
             armed=!actions.selecting();
+            if(!armed && vertical && actions.dismissColumnSelection()) return true;
             moved=false;
             atStart=atEnd=!paged;
             downX=e.getX(); downY=e.getY();
@@ -274,7 +301,8 @@ final class ReaderViewport extends ScrollView {
         boolean handled=super.dispatchTouchEvent(e);
         if(armed && what==MotionEvent.ACTION_UP && !actions.selecting()) {
             armed=false;
-            if(paged && Math.abs(dx)>Math.max(threshold,Math.abs(dy)*1.25f)) actions.turn(dx<0);
+            if(vertical && paged && Math.abs(dy)>Math.max(threshold,Math.abs(dx)*1.25f)) actions.turn(dy>0);
+            else if(!vertical && paged && Math.abs(dx)>Math.max(threshold,Math.abs(dy)*1.25f)) actions.turn(dx<0);
             else if(!moved && e.getEventTime()-e.getDownTime()<ViewConfiguration.getLongPressTimeout())
                 actions.tap(e.getX(),e.getY());
         }

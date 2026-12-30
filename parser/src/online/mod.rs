@@ -1,13 +1,31 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! Deterministic subset of the Kindle rules. Only evaluate selectors over
-//! supplied bytes. No network, browser state, filesystem paths or JavaScript.
+//! Only authored rules may supply scripts. Ordinary response and request
+//! builders have no I/O by default. The app can opt into framed callbacks
+//! for declared libraries and a bounded sequence of same-origin requests.
 mod book_link;
 mod chapter;
-mod html;
-mod jsonpath;
-mod kindle_java_regex;
-mod rule_analyzer;
+use crate::kindle_java_regex;
+include!(concat!(env!("OUT_DIR"), "/source_modules.rs"));
+mod js;
 mod reviews;
+use js::{Input, RowDocument, Scripts};
+use rule_analyzer::{chapter_js_step, detect_mode, split_field_replacement, ParseMode};
+
+// Adapters for the shared JavaScript selector helpers. No fetch or navigation.
+mod rule_engine {
+    pub(super) fn apply_legado_regex(text: &str, rule: &str) -> String {
+        super::Patterns::default()
+            .replace(text.to_owned(), rule, false)
+            .unwrap_or_default()
+    }
+
+    pub(super) fn resolve_url(base: &str, address: &str) -> String {
+        url::Url::parse(base)
+            .and_then(|u| u.join(&address.replace("&amp;", "&")))
+            .map(String::from)
+            .unwrap_or_default()
+    }
+}
 
 // Same declarative checks as Kindle. No requests or source scripts during listing.
 #[allow(dead_code)]
@@ -22,13 +40,15 @@ use std::io::{self, Read, Write};
 use sxd_xpath::nodeset::Node;
 
 const LIMIT: usize = 16 * 1024 * 1024;
-const SCRIPT: &str = "此书源需要脚本或网页登录，当前暂不支持";
+const SCRIPT: &str = "书源脚本执行失败或需要网页环境";
+const BAD_JSON: &str = "书源未返回有效 JSON";
 const INVALID: &str = "书源解析规则不完整";
 const LARGE: &str = "书源页面或解析结果过大";
 const PATTERN: &str = "书源正则表达式不兼容";
 type Result<T> = std::result::Result<T, &'static str>;
 
-// The Java side writes four big-endian length-prefixed UTF-8 strings. Returning
+// Four length-prefixed UTF-8 fields. For ordinary stages prefixed with "+",
+// a private variable snapshot follows. contentNext appends a boundary. Returning
 // only fixed errors prevents credentials in selectors or the response leaking.
 pub(super) fn run() -> io::Result<()> {
     // Limits are process-local. A pathological compound selector must not be
@@ -55,13 +75,87 @@ pub(super) fn run() -> io::Result<()> {
         String::from_utf8(bytes).map_err(|_| io::ErrorKind::InvalidData.into())
     };
     let (stage, rule, url, response) = (field()?, field()?, field()?, field()?);
-    let result = parse(&stage, &rule, &url, &response)
-        .unwrap_or_else(|problem| json!({ "problem": problem }));
-    let mut encoded = serde_json::to_vec(&result)?;
-    if encoded.len() > LIMIT {
-        encoded = serde_json::to_vec(&json!({"problem": LARGE}))?;
+    let (stage, host) = match stage.as_bytes().first() {
+        Some(b'!') => (&stage[1..], Some(false)),
+        Some(b'~') => (&stage[1..], Some(true)),
+        _ => (stage.as_str(), None),
+    };
+    js::HOST.with(|v| v.set(host));
+    let output = |result: Value| -> io::Result<()> {
+        let mut encoded = serde_json::to_vec(&result)?;
+        if encoded.len() > LIMIT {
+            encoded = serde_json::to_vec(&json!({"problem":LARGE}))?;
+        }
+        let mut writer = io::stdout().lock();
+        if host.is_some() {
+            writer.write_all(&0u32.to_be_bytes())?;
+        }
+        writer.write_all(&encoded)
+    };
+    if stage == "webAuthorization" {
+        drop(input);
+        return output(
+            web_authorization(&rule, &url, &response, host == Some(true))
+                .unwrap_or_else(|_| json!({"problem":"授权站点或书源回调验证失败，请重新登录"})),
+        );
     }
-    io::stdout().lock().write_all(&encoded)
+    if matches!(stage, "sourceHost" | "privateHeader") {
+        drop(input);
+        let parsed = js::request::source_metadata(&stage, &rule, &url, &response)
+            .unwrap_or_else(|problem| json!({"problem":problem}));
+        return output(parsed);
+    }
+    if stage == "loginForm" {
+        drop(input);
+        return js::login::run(&rule, &url);
+    }
+    let result = if let Some(stage) = stage.strip_prefix('+') {
+        let interactive = stage.starts_with('>');
+        let stage = stage.strip_prefix('>').unwrap_or(stage);
+        if !matches!(
+            stage,
+            "request" | "search" | "info" | "toc" | "content" | "contentNext"
+        ) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let state = js::state::Local::load(&field()?)?;
+        let (stage, next) = if stage == "contentNext" {
+            ("content", field()?)
+        } else {
+            (stage, String::new())
+        };
+        drop(input);
+        if interactive {
+            if host.is_none() {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            state.connect(js::request_page);
+        }
+        let parsed = parse_scoped(stage, &rule, &url, &response, &next, state.clone());
+        state.finish(parsed)
+    } else if stage == "loginError" {
+        Ok(json!({"required": js::login_error_body(&response)}))
+    } else if stage == "checkedPage" {
+        let info = field()?;
+        drop(input);
+        js::request::run(
+            "loginCheck",
+            &rule,
+            &url,
+            &response,
+            Some(&info),
+            Default::default(),
+        )
+    } else if stage == "contentNext" {
+        let next = field()?;
+        drop(input);
+        parse_with_boundary("content", &rule, &url, &response, &next)
+    } else {
+        drop(input);
+        parse(stage, &rule, &url, &response)
+    }
+    .unwrap_or_else(|problem| json!({ "problem": problem }));
+    output(result)
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -128,7 +222,7 @@ impl Stage {
         }
     }
 
-    fn rules(self, raw: &str) -> Result<Value> {
+    fn rules(self, raw: &str) -> Result<(Value, Scripts)> {
         let mut source: Value = serde_json::from_str(raw).map_err(|_| INVALID)?;
         let mut fields = source
             .as_object_mut()
@@ -153,7 +247,10 @@ impl Stage {
                 fields[new] = source[old].take();
             }
         }
-        Ok(fields)
+        Ok((
+            fields,
+            Scripts::from_source(&mut source, self == Stage::Toc),
+        ))
     }
 }
 
@@ -167,10 +264,12 @@ fn check(rule: &str) -> Result<()> {
     }
     let folded = rule.to_ascii_lowercase();
     if folded.starts_with("js:")
-        || ["@js:", "<js>", "@get:", "@put:"]
-            .iter()
-            .any(|s| folded.contains(s))
-        || folded.contains("@webjs:")
+        || rule_analyzer::find_next_delimiter(
+            &folded,
+            &["@js:", "<js>", "@get:", "@put:", "@webjs:"],
+            0,
+        )
+        .is_some()
     {
         return Err(SCRIPT);
     }
@@ -262,7 +361,7 @@ impl<'a> Patterns<'a> {
 
 enum Row<'a> {
     Page(&'a Html),
-    Html(ElementRef<'a>),
+    Html(ElementRef<'a>, &'a RowDocument),
     Json(&'a Value),
     XPath(Node<'a>),
     Captures(regex::Captures<'a>),
@@ -272,7 +371,7 @@ impl Row<'_> {
     fn read(&self, rule: &str) -> String {
         match self {
             Self::Page(doc) => html::select_text(doc, rule),
-            Self::Html(el) => html::select_text_from_element(el, rule),
+            Self::Html(el, _) => html::select_text_from_element(el, rule),
             Self::Json(value) => jsonpath::jsonpath_text(value, rule),
             Self::XPath(node) => html::select_xpath_field(*node, rule),
             Self::Captures(caps) => {
@@ -284,12 +383,24 @@ impl Row<'_> {
         .unwrap_or_default()
     }
 
+    fn markup(&self) -> String {
+        match self {
+            Self::Html(el, _) => el.html(),
+            Self::Page(doc) => doc.html(),
+            Self::Json(v) => v.to_string(),
+            Self::XPath(node) => node.string_value(),
+            Self::Captures(caps) => caps.get(0).map_or("", |v| v.as_str()).to_owned(),
+        }
+    }
+
     fn extract(&self, rule: &str, url: &str) -> Result<String> {
         if rule.is_empty() {
             return Ok(String::new());
         }
         if !rule.contains("{{") {
-            if rule.starts_with("https://") || rule.starts_with("http://") {
+            if (rule.starts_with("https://") || rule.starts_with("http://"))
+                && !(matches!(self, Self::Json(_)) && rule.contains("{$"))
+            {
                 return Ok(rule.to_string());
             }
             return Ok(self.read(rule));
@@ -320,6 +431,7 @@ struct Page<'a> {
     rules: &'a Value,
     url: &'a str,
     patterns: Patterns<'a>,
+    scripts: Scripts,
     rows: Vec<Value>,
     size: usize,
 }
@@ -327,12 +439,164 @@ struct Page<'a> {
 impl<'a> Page<'a> {
     fn text(&mut self, row: &Row, name: &str) -> Result<String> {
         let rule = field(self.rules, name);
-        check(rule)?;
-        let (selector, replacement) = split(rule);
-        let value = row.extract(selector, self.url)?;
-        let value = self.patterns.replace(value, replacement, false)?;
+        if rule.is_empty() {
+            return Ok(String::new());
+        }
+        if rule.len() > 65536 {
+            return Err(LARGE);
+        }
+        let step = chapter_js_step(rule);
+        let head = step.map_or(rule, |(field, _, _)| field);
+        check(head)?;
+        let (selector, before) = split_field_replacement(head);
+        let mut value = if selector.is_empty() && step.is_some() {
+            row.markup()
+        } else {
+            row.extract(selector, self.url)?
+        };
+        if let Some(regex) = before {
+            value = self.patterns.replace(value, regex, false)?;
+        }
+        if let Some((_, code, tail)) = step {
+            let (code, suffix) = split_field_replacement(code);
+            let (template, after) = split_field_replacement(tail);
+            check(tail)?;
+            let original;
+            let mut kind = Input::Text;
+            let document = if selector.is_empty() && before.is_none() {
+                kind = match row {
+                    Row::Json(v) if v.is_object() || v.is_array() => Input::Json(v),
+                    Row::Html(el, doc) => Input::Element(doc, el.id()),
+                    _ => Input::Text,
+                };
+                value.as_str()
+            } else {
+                original = row.markup();
+                original.as_str()
+            };
+            let result = self.scripts.text(code, &value, document, self.url, kind)?;
+            value = if template.is_empty() {
+                result
+            } else {
+                // The returned text is data, so do not rescan it for rules.
+                let mut rendered = String::new();
+                let mut parts = template.split("{{result}}");
+                bounded(&mut rendered, parts.next().unwrap_or_default())?;
+                for part in parts {
+                    bounded(&mut rendered, &result)?;
+                    bounded(&mut rendered, part)?;
+                }
+                rendered
+            };
+            if let Some(regex) = after.or(suffix) {
+                value = self.patterns.replace(value, regex, false)?;
+            }
+        }
         Ok(value.trim().to_string())
     }
+
+    fn scripted_list(&mut self, scope: list::Scope<'_>, rule: &str, body: &str) -> Result<()> {
+        let mut problem = SCRIPT;
+        let rows = list::select(scope, rule, body, |script, input, last| {
+            self.scripts
+                .list(script, input, body, self.url, last)
+                .map_err(|p| {
+                    problem = p;
+                    anyhow::anyhow!(p)
+                })
+        })
+        .map_err(|_| problem)?;
+        match rows {
+            list::Rows::Data(items) => {
+                for item in &items {
+                    self.push(Row::Json(item))?;
+                }
+            }
+            list::Rows::Nodes(doc, ids) => {
+                for id in ids {
+                    if let Some(el) = doc.tree.get(id).and_then(ElementRef::wrap) {
+                        self.push(Row::Html(el, &doc))?;
+                    }
+                }
+            }
+            list::Rows::XPath(input, path) => {
+                let doc = html::parse_xpath_document(&input).ok_or(INVALID)?;
+                let root = Node::Root(doc.as_document().root());
+                for node in html::select_xpath_nodes(root, &path) {
+                    self.push(Row::XPath(node))?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    // Only advance through script steps in the rule. A script result is a
+    // new page for the next selector, never a new instruction.
+    fn transform(&mut self, mut rule: &'a str, body: &str, chapter: bool) -> Result<String> {
+        if rule.len() > 65536 {
+            return Err(LARGE);
+        }
+        let mut current = std::borrow::Cow::Borrowed(body);
+        let mut steps = 0;
+        while !rule.is_empty() {
+            steps += 1;
+            if steps > 32 {
+                return Err(LARGE);
+            }
+            let step = chapter_js_step(rule);
+            let head = step.map_or(rule, |(field, _, _)| field);
+            check(head)?;
+            let (selector, replace) = split_field_replacement(head);
+            if selector.contains("{{") {
+                return Err(SCRIPT);
+            }
+            if !selector.is_empty() {
+                let v = match detect_mode(selector, &current) {
+                    ParseMode::Regex => regex_list(selector)?
+                        .captures_iter(&current)
+                        .filter_map(|c| c.get(1).or_else(|| c.get(0)))
+                        .map(|s| s.as_str())
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                    ParseMode::JsonPath => {
+                        let root: Value = serde_json::from_str(&current).map_err(|_| BAD_JSON)?;
+                        jsonpath::jsonpath_text(&root, selector).unwrap_or_default()
+                    }
+                    ParseMode::XPath => html::select_xpath_chapter(&current, selector),
+                    ParseMode::Css => {
+                        let doc = html::parse_document(&current);
+                        if chapter {
+                            html::select_all_text(&doc, selector).unwrap_or_default()
+                        } else {
+                            html::selected_document(&doc, selector).html()
+                        }
+                    }
+                    ParseMode::Js => return Err(SCRIPT),
+                };
+                current = std::borrow::Cow::Owned(v);
+            }
+            if let Some(regex) = replace {
+                current = std::borrow::Cow::Owned(self.patterns.replace(
+                    current.into_owned(),
+                    regex,
+                    chapter,
+                )?);
+            }
+            let Some((_, code, tail)) = step else {
+                break;
+            };
+            let kind = if chapter && tail.is_empty() {
+                Input::Chapter
+            } else {
+                Input::Text
+            };
+            current =
+                std::borrow::Cow::Owned(self.scripts.text(code, &current, body, self.url, kind)?);
+            rule = tail;
+        }
+        Ok(current.into_owned())
+    }
+
     fn book(&mut self, row: &Row) -> Result<Value> {
         let mut item = Map::new();
         for name in [
@@ -393,7 +657,75 @@ impl<'a> Page<'a> {
         self.rows.push(item);
         Ok(())
     }
-    fn finish(mut self, scope: Row) -> Result<Value> {
+    // Resolve against the unmodified response. A script-only rule receives
+    // the original string, a selector + script receives an array of links.
+    fn links(
+        &mut self,
+        rule: &'a str,
+        body: &str,
+        scope: Option<&Row>,
+        boundary: Option<&str>,
+    ) -> Result<Vec<String>> {
+        if rule.is_empty() {
+            return Ok(Vec::new());
+        }
+        if rule.len() > 65536 {
+            return Err(LARGE);
+        }
+        let step = rule_analyzer::page_link_script(rule).map_err(|_| SCRIPT)?;
+        let head = step.map_or(rule, |(selector, _)| selector);
+        check(head)?;
+        let (selector, replace) = split_field_replacement(head);
+        let mut values = if selector.is_empty() {
+            Vec::new()
+        } else if selector.starts_with("http://") || selector.starts_with("https://") {
+            vec![selector.to_owned()]
+        } else if selector.contains("{{") {
+            let row = match scope {
+                Some(row) => row.extract(selector, self.url)?,
+                None if detect_mode(selector, body) == ParseMode::JsonPath => {
+                    Row::Json(&serde_json::from_str(body).map_err(|_| BAD_JSON)?)
+                        .extract(selector, self.url)?
+                }
+                None => Row::Page(&html::parse_document(body)).extract(selector, self.url)?,
+            };
+            vec![row]
+        } else if let (None, Some(Row::Json(root))) = (step, scope) {
+            list::json_links(root, rule_analyzer::strip_mode_prefix(selector))
+        } else if let (None, Some(Row::Page(doc))) = (step, scope) {
+            html::select_text_list(doc, selector)
+        } else {
+            list::page_links(body, selector)
+        };
+        if values.len() > 4096 {
+            return Err(LARGE);
+        }
+        let mut bytes = 0;
+        for value in &mut values {
+            if let Some(regex) = replace {
+                *value = self.patterns.replace(std::mem::take(value), regex, false)?;
+            }
+            bytes += value.len();
+            if bytes > 4 * 1024 * 1024 {
+                return Err(LARGE);
+            }
+        }
+        if let Some((_, script)) = step {
+            let selected = (!head.is_empty()).then_some(values);
+            values = self
+                .scripts
+                .links(script, selected, body, self.url, boundary)?;
+        }
+        Ok(values
+            .into_iter()
+            .filter_map(|link| {
+                let link = link.trim();
+                (!link.is_empty()).then(|| link.to_owned())
+            })
+            .collect())
+    }
+
+    fn finish(mut self, scope: Row, body: &str) -> Result<Value> {
         if self.stage == Stage::Info {
             return self.book(&scope);
         }
@@ -403,19 +735,22 @@ impl<'a> Page<'a> {
             if field(self.rules, key).is_empty() {
                 continue;
             }
-            let link = self.text(&scope, key)?;
-            if !link.is_empty() {
-                data["nextUrl"] = json!(link);
-                break;
+            if self.stage == Stage::Toc {
+                let links = self.links(field(self.rules, key), body, Some(&scope), None)?;
+                if !links.is_empty() {
+                    attach_links(&mut data, links);
+                    break;
+                }
+            } else {
+                let link = self.text(&scope, key)?;
+                if !link.is_empty() {
+                    data["nextUrl"] = json!(link);
+                    break;
+                }
             }
         }
         Ok(data)
     }
-}
-
-fn split(rule: &str) -> (&str, &str) {
-    rule_analyzer::find_next_delimiter(rule, &["##"], 0)
-        .map_or((rule, ""), |(at, _)| rule.split_at(at))
 }
 
 // Only plain text crosses into the shelf. Match the Kindle fragment and
@@ -479,19 +814,60 @@ pub(super) fn intro(raw: &str) -> String {
     out
 }
 
+fn attach_links(data: &mut Value, links: Vec<String>) {
+    if let Some(first) = links.first() {
+        data["nextUrl"] = json!(first);
+        if links.len() > 1 {
+            data["nextUrls"] = json!(links);
+        }
+    }
+}
+
 fn parse(stage: &str, raw: &str, url: &str, response: &str) -> Result<Value> {
+    parse_with_boundary(stage, raw, url, response, "")
+}
+
+fn parse_with_boundary(
+    stage: &str,
+    raw: &str,
+    url: &str,
+    response: &str,
+    next_chapter: &str,
+) -> Result<Value> {
+    parse_scoped(stage, raw, url, response, next_chapter, Default::default())
+}
+
+fn parse_scoped(
+    stage: &str,
+    raw: &str,
+    url: &str,
+    response: &str,
+    next_chapter: &str,
+    state: std::rc::Rc<js::state::Local>,
+) -> Result<Value> {
+    if matches!(stage, "request" | "loginCheck") {
+        return js::request::run(stage, raw, url, response, None, state);
+    }
     if matches!(stage, "reviewPlan" | "reviewPage") {
-        return reviews::run(stage, raw, url, response).map_err(|_| "评论与当前章节或书源规则不匹配");
+        return reviews::run(stage, raw, url, response)
+            .map_err(|_| "评论与当前章节或书源规则不匹配");
     }
     if stage == "reviewFlags" {
         let rows: Vec<(String, Value)> = serde_json::from_str(raw).map_err(|_| INVALID)?;
-        let flags: Vec<_> = rows.into_iter().map(|(base, rule)| {
-            let caps = reviews::capabilities(&base, rule).0;
-            let mut names = Vec::new();
-            if caps & review_rules::PARAGRAPH != 0 { names.push("paragraphReview"); }
-            if caps & review_rules::CHAPTER != 0 { names.push("chapterReview"); }
-            names
-        }).collect();
+        let flags: Vec<_> = rows
+            .into_iter()
+            .map(|(base, rule)| {
+                let caps = reviews::capabilities(&base, rule).0;
+                let mut names = Vec::new();
+                if caps & review_rules::PARAGRAPH != 0 {
+                    names.push("paragraphReview");
+                }
+                if caps & review_rules::CHAPTER != 0 {
+                    names.push("chapterReview");
+                }
+                names
+            })
+            .collect();
         return Ok(json!({"flags": flags}));
     }
     if stage == "bookLink" {
@@ -504,97 +880,39 @@ fn parse(stage: &str, raw: &str, url: &str, response: &str) -> Result<Value> {
         "content" => Stage::Content,
         _ => return Err(INVALID),
     };
-    let rules = stage.rules(raw)?;
+    let (rules, mut scripts) = stage.rules(raw)?;
+    scripts.state = state;
     let mut ctx = Page {
         stage,
         rules: &rules,
         url,
         patterns: Patterns::default(),
+        scripts,
         rows: vec![],
         size: 0,
     };
     let init = field(&rules, "init");
-    let list = field(
-        &rules,
-        if stage == Stage::Toc {
-            "chapterList"
-        } else {
-            "bookList"
-        },
-    );
+    let list = match stage {
+        Stage::Search => field(&rules, "bookList"),
+        Stage::Toc => field(&rules, "chapterList"),
+        _ => "",
+    };
     let list = list.strip_prefix(['-', '+']).unwrap_or(list).trim();
-    let (content, replace) = split(field(&rules, "content"));
     if !field(&rules, "webJs").is_empty() || !field(&rules, "preUpdateJs").is_empty() {
         return Err(SCRIPT);
     }
-    let selector = match stage {
-        Stage::Search | Stage::Toc => {
-            if list.is_empty() {
-                return Err(INVALID);
-            }
-            list
-        }
-        Stage::Content => {
-            if field(&rules, "content").is_empty() {
-                return Err(INVALID);
-            }
-            check(field(&rules, "content"))?;
-            check(field(&rules, "nextContentUrl"))?;
-            content
-        }
-        Stage::Info => [init, field(&rules, "name"), field(&rules, "tocUrl")]
-            .into_iter()
-            .find(|s| !s.is_empty())
-            .unwrap_or_default(),
-    };
-    check(selector)?;
-    if selector.contains("{{") && stage != Stage::Info {
-        return Err(SCRIPT);
-    }
-    check(init)?;
     let body = response.trim_start_matches('\u{feff}');
-    let folded = selector.to_ascii_lowercase();
-    let xpath =
-        folded.starts_with("@xpath:") || selector.starts_with('/') || selector.starts_with("./");
-    let json = !xpath
-        && !folded.starts_with("@css:")
-        && (folded.starts_with("@json:")
-            || selector.starts_with('$')
-            || body.trim_start().starts_with(['{', '[']));
-    let regex = folded.starts_with("@regex:") || selector.starts_with(':');
     if stage == Stage::Content {
-        let mut next = None;
-        let next_rule = field(&rules, "nextContentUrl");
-        let text = if content.is_empty() {
-            body.to_string()
-        } else if regex {
-            let pattern = regex_list(content)?;
-            pattern
-                .captures_iter(body)
-                .filter_map(|c| c.get(1).or_else(|| c.get(0)))
-                .map(|s| s.as_str())
-                .collect::<Vec<_>>()
-                .join("\n")
-        } else if json {
-            let root: Value = serde_json::from_str(body).map_err(|_| "书源未返回有效 JSON")?;
-            next = Some(ctx.text(&Row::Json(&root), "nextContentUrl")?);
-            jsonpath::jsonpath_text(&root, content).unwrap_or_default()
-        } else if xpath {
-            html::select_xpath_chapter(body, content)
-        } else {
-            let doc = html::parse_document(body);
-            next = Some(ctx.text(&Row::Page(&doc), "nextContentUrl")?);
-            html::select_all_text(&doc, content).unwrap_or_default()
-        };
-        if !next_rule.is_empty() && next.is_none() {
-            next = Some(if xpath {
-                html::select_xpath_document_field(body, next_rule).unwrap_or_default()
-            } else {
-                ctx.text(&Row::Page(&html::parse_document(body)), "nextContentUrl")?
-            });
+        let content = field(&rules, "content");
+        if content.is_empty() {
+            return Err(INVALID);
         }
-        let (text, mut marks) =
-            chapter::render(ctx.patterns.replace(text, replace, true)?, body, url);
+        let text = ctx.transform(content, body, true)?;
+        // Pagination links and endnote definitions always come from the
+        // original page, even when the chapter script returns a fragment.
+        let next_rule = field(&rules, "nextContentUrl");
+        let next = ctx.links(next_rule, body, None, Some(next_chapter))?;
+        let (text, mut marks) = chapter::render(text, body, url);
         let cleanup = field(&rules, "replaceRegex");
         check(cleanup)?;
         let text = ctx.patterns.mapped(text, cleanup, true, &mut marks)?;
@@ -610,19 +928,51 @@ fn parse(stage: &str, raw: &str, url: &str, response: &str) -> Result<Value> {
             marks.keep(start..start + trimmed.len(), 0, &mut kept);
             kept.finish(trimmed)
         };
-        if let Some(link) = next.filter(|s| !s.is_empty()) {
-            data["nextUrl"] = json!(link);
-        }
+        attach_links(&mut data, next);
         return Ok(data);
     }
-    if regex && !list.is_empty() {
+    if list.is_empty() && stage != Stage::Info {
+        return Err(INVALID);
+    }
+    if list.len() > 65536 || init.len() > 65536 {
+        return Err(LARGE);
+    }
+    let transformed;
+    let (body, init) =
+        if chapter_js_step(init).is_some() || split_field_replacement(init).1.is_some() {
+            transformed = ctx.transform(init, body, false)?;
+            (transformed.as_str(), "")
+        } else {
+            check(init)?;
+            (body, init)
+        };
+    let selector = if stage == Stage::Info {
+        [init, field(&rules, "name"), field(&rules, "tocUrl")]
+            .into_iter()
+            .find(|s| !s.is_empty())
+            .unwrap_or_default()
+    } else {
+        list
+    };
+    let step = chapter_js_step(selector);
+    let head = step.map_or(selector, |(head, _, _)| head);
+    check(head)?;
+    if head.contains("{{") && stage != Stage::Info {
+        return Err(SCRIPT);
+    }
+    let scripted = step.is_some() && stage != Stage::Info;
+    let mode = detect_mode(head, body);
+    if mode == ParseMode::Regex && !list.is_empty() {
+        if scripted {
+            return Err(SCRIPT);
+        }
         for cap in regex_list(list)?.captures_iter(body) {
             ctx.push(Row::Captures(cap))?;
         }
-        return ctx.finish(Row::Page(&html::parse_document(body)));
+        return ctx.finish(Row::Page(&html::parse_document(body)), body);
     }
-    if json {
-        let root: Value = serde_json::from_str(body).map_err(|_| "书源未返回有效 JSON")?;
+    if mode == ParseMode::JsonPath {
+        let root: Value = serde_json::from_str(body).map_err(|_| BAD_JSON)?;
         let scope = if init.is_empty() {
             &root
         } else {
@@ -631,14 +981,20 @@ fn parse(stage: &str, raw: &str, url: &str, response: &str) -> Result<Value> {
                 .next()
                 .unwrap_or(&root)
         };
-        if !list.is_empty() {
+        if scripted {
+            ctx.scripted_list(list::Scope::Json(scope), list, body)?;
+        } else if !list.is_empty() {
+            // Avoid cloning an entire array on the common declarative path.
             for row in jsonpath::jsonpath_rows(scope, list) {
                 ctx.push(Row::Json(&row))?;
             }
         }
-        return ctx.finish(Row::Json(scope));
+        return ctx.finish(Row::Json(scope), body);
     }
-    if xpath {
+    if mode == ParseMode::XPath {
+        if scripted {
+            return Err(SCRIPT);
+        }
         let root = html::parse_xpath_document(body).ok_or("书源未返回可解析的页面")?;
         let root = Node::Root(root.as_document().root());
         let scope = if init.is_empty() {
@@ -654,18 +1010,17 @@ fn parse(stage: &str, raw: &str, url: &str, response: &str) -> Result<Value> {
                 ctx.push(Row::XPath(row))?;
             }
         }
-        return ctx.finish(Row::XPath(scope));
+        return ctx.finish(Row::XPath(scope), body);
     }
     let mut doc = html::parse_document(body);
     if !init.is_empty() {
         doc = html::selected_document(&doc, init);
     }
+    let doc = RowDocument::new(doc, body.len());
     if !list.is_empty() {
-        for row in html::select_list(&doc, list) {
-            ctx.push(Row::Html(row))?;
-        }
+        ctx.scripted_list(list::Scope::Html(&doc), list, body)?;
     }
-    ctx.finish(Row::Page(&doc))
+    ctx.finish(Row::Page(&doc), body)
 }
 
 fn regex_list(raw: &str) -> Result<regex::Regex> {
@@ -678,3 +1033,42 @@ fn regex_list(raw: &str) -> Result<regex::Regex> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod script_tests;
+
+#[cfg(test)]
+mod request_tests;
+
+// A fresh, side-effect-free parser validates each boundary. Never hand a
+// callback or a browser value to the rule's JavaScript interpreter.
+fn web_authorization(raw: &str, link: &str, request: &str, lab: bool) -> anyhow::Result<Value> {
+    use anyhow::{ensure, Context};
+    let spec: Value = serde_json::from_str(raw)?;
+    let input: Value = serde_json::from_str(request)?;
+    ensure!(spec["enabledCookieJar"] != false);
+    let plan = web_auth::Plan::new(
+        spec["bookSourceUrl"].as_str().context("site")?,
+        spec["loginUrl"].as_str().context("entry")?,
+        &spec["loginWebAuth"],
+        lab,
+    )?;
+    Ok(match input["action"].as_str() {
+        Some("plan") => json!({"start":plan.start.as_str(),"providers":plan.providers,
+            "callback":plan.callback.as_str(),"check":plan.check.as_str()}),
+        Some("begin") => json!({"state":plan.begin(&url::Url::parse(link)?)?}),
+        Some("callback") => {
+            plan.returned(
+                &url::Url::parse(link)?,
+                input["state"].as_str().context("state")?,
+            )?;
+            json!({"valid":true})
+        }
+        Some("check") => {
+            ensure!(link == plan.check.as_str());
+            let valid = web_auth::status(input["status"].as_str().context("status")?.as_bytes());
+            json!({"valid":valid})
+        }
+        _ => anyhow::bail!("invalid authorization action"),
+    })
+}

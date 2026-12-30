@@ -66,7 +66,7 @@ if [[ "$mode" = lab ]]; then
 <network-security-config>
     <base-config cleartextTrafficPermitted="false"/>
     <domain-config cleartextTrafficPermitted="true"><domain>127.0.0.1</domain></domain-config>
-    <domain-config><domain>localhost</domain><trust-anchors><certificates src="@raw/lab"/></trust-anchors></domain-config>
+    <domain-config cleartextTrafficPermitted="true"><domain>localhost</domain><trust-anchors><certificates src="@raw/lab"/></trust-anchors></domain-config>
 </network-security-config>
 XML
     sed -e 's@<application @<application android:networkSecurityConfig="\@xml/local" @' \

@@ -24,7 +24,7 @@ final class ReaderMenu {
     private final TextView zoomLabel;
     private final TextClock time;
     private final Page host;
-    private boolean photo,visible,searching;
+    private boolean photo,visible,searching,viewportImage;
 
     ReaderMenu(Page host,FrameLayout stage,ReaderViewport viewport,Books.Book book) {
         boolean online=book.online!=null;
@@ -167,8 +167,9 @@ final class ReaderMenu {
         zoom.setContentDescription(name);
         zoomLabel.setText(name);
     }
-    void content(String name,boolean picture,boolean simplified) {
+    void content(String name,boolean picture,boolean simplified,boolean viewportImage) {
         photo=picture;
+        this.viewportImage=viewportImage;
         chapter.setText(name);
         script.setVisibility(picture?GONE:VISIBLE);
         script.setText(simplified?"原":"简");
@@ -185,7 +186,7 @@ final class ReaderMenu {
         bottom.setVisibility(searching?INVISIBLE:VISIBLE);
         chapter.setVisibility(open || photo?INVISIBLE:VISIBLE);
         time.setVisibility(open || photo?INVISIBLE:VISIBLE);
-        progress.setVisibility(open?INVISIBLE:VISIBLE);
+        progress.setVisibility(open || viewportImage?INVISIBLE:VISIBLE);
         viewport.cover(open?top:null,open && !searching?bottom:null);
     }
 }

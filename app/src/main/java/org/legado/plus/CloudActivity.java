@@ -7,13 +7,15 @@ import android.view.View;
 import android.widget.*;
 import android.app.AlertDialog;
 import org.json.*;
+import org.legado.plus.ResourceSync.Kind;
 
 public final class CloudActivity extends Page {
     private EditText url,user,password;
-    private Switch allowHttp,automatic,library,annotations,stats,groups,sources;
+    private Switch allowHttp,automatic,library,annotations,stats,groups,sources,fonts,dictionaries;
     private String approvedAddress="",savedAddress="";
     private boolean bindingHttp;
     private TextView status,save,disconnect,test;
+    private View cloudFonts,cloudDictionaries;
     private LinearLayout choices;
     private ScrollView scroll;
     private boolean working;
@@ -85,15 +87,25 @@ public final class CloudActivity extends Page {
         body.addView(options,FULL,AUTO);
         automatic=toggle(options,"自动同步",a.auto);
         rule(options);
-        library=toggle(options,"书架和阅读进度",a.library);
+        library=toggle(options,"书架、原书与进度",a.library);
         rule(options);
         groups=toggle(options,"书架分组和置顶",a.groups);
         rule(options);
-        annotations=toggle(options,"书签和笔记",a.annotations);
+        annotations=toggle(options,"书签、划线与笔记",a.annotations);
         rule(options);
         stats=toggle(options,"阅读统计",a.stats);
         rule(options);
         sources=toggle(options,"书源规则",a.sources);
+        rule(options);
+        fonts=toggle(options,"自备字体",a.fonts);
+        rule(options);
+        dictionaries=toggle(options,"离线词典",a.dictionaries);
+        rule(options);
+        cloudFonts=resourceLink(options,Kind.FONT);
+        rule(options);
+        cloudDictionaries=resourceLink(options,Kind.DICTIONARY);
+        gap(body,12);
+        body.addView(label("开启字体或词典同步后，会上传本机导入的该类文件。其他设备按需下载，生词本仅保存在本机。",14,SUB,false));
         gap(body,12);
         TextView help=label("书架同步包含自定义封面，仅传保留原色的缩略图。开启自动同步和书架同步后，支持的本地原书也会上传。云端书打开时暂存，点阅读页顶部的下载图标可离线保留。分组和置顶可单独同步。开启阅读统计后，将同步本机历次阅读的书名、日期和时长。书源规则默认关闭，开启后会同步完整规则、启停和删除操作。请检查规则中是否含有私密信息。",13,SUB,false);
         help.setLineSpacing(dp(3),1);
@@ -101,14 +113,27 @@ public final class CloudActivity extends Page {
         gap(body,18);
         LinearLayout actions=row();
         test=button("测试连接",false,()->submit(true));
-        save=button(a.id.isEmpty()?"连接并同步":"立即同步",true,()->submit(false));
-        android.widget.CompoundButton.OnCheckedChangeListener changed=(view,value)->save.setText("保存并同步");
+        save=button(syncLabel(a),true,()->submit(false));
+        android.widget.CompoundButton.OnCheckedChangeListener changed=(view,value)->save.setText(hasSelection()?"保存并同步":"保存设置");
         library.setOnCheckedChangeListener(changed);
         annotations.setOnCheckedChangeListener(changed);
         automatic.setOnCheckedChangeListener(changed);
         stats.setOnCheckedChangeListener(changed);
         groups.setOnCheckedChangeListener(changed);
         sources.setOnCheckedChangeListener(changed);
+        fonts.setOnCheckedChangeListener(changed);
+        dictionaries.setOnCheckedChangeListener(changed);
+        android.text.TextWatcher reset=new android.text.TextWatcher() {
+            public void beforeTextChanged(CharSequence v,int start,int count,int after) {}
+            public void onTextChanged(CharSequence v,int start,int before,int count) {}
+            public void afterTextChanged(android.text.Editable value) {
+                if(working || DavAccount.get(CloudActivity.this).id.isEmpty()) return;
+                fonts.setChecked(false);
+                dictionaries.setChecked(false);
+            }
+        };
+        url.addTextChangedListener(reset);
+        user.addTextChangedListener(reset);
         add(actions,test,0,AUTO,1);
         gap(actions,10);
         add(actions,save,0,AUTO,1);
@@ -197,18 +222,57 @@ public final class CloudActivity extends Page {
                 status.setTextColor(GREEN);
             }).show();
     }
+    private View resourceLink(LinearLayout parent,Kind kind) {
+        LinearLayout link=row();
+        link.setMinimumHeight(dp(53));
+        link.setPadding(0,dp(8),0,dp(8));
+        add(link,label("云端"+kind.title,16,INK,false),0,AUTO,1);
+        link.addView(line("按需下载",14,GREEN,true));
+        gap(link,6);
+        link.addView(new Glyph(this,"next",GREEN,17),dp(20),dp(22));
+        action(link,null,()->browseResources(kind));
+        parent.addView(link,FULL,AUTO);
+        return link;
+    }
+    private void browseResources(Kind kind) {
+        Switch option=kind==Kind.FONT?fonts:dictionaries;
+        if(!option.isChecked()) {
+            message("请先开启「"+option.getText()+"」并保存同步设置"); return;
+        }
+        DavAccount saved=DavAccount.get(this);
+        if(saved.id.isEmpty() || !user.getText().toString().trim().equals(saved.user)
+                || !url.getText().toString().trim().equals(saved.url) || !kind.enabled(saved)
+                || !password.getText().toString().isEmpty()) {
+            message("请先保存并同步，再查看云端"+kind.title); return;
+        }
+        startActivity(new android.content.Intent(this,ReadingResourcesActivity.class)
+                .putExtra(ReadingResourcesActivity.EXTRA_KIND,kind.key));
+    }
     private void busy(boolean value) {
         working=value;
-        for(View item:new View[]{save,test,disconnect,user,url,password,allowHttp,automatic,library,annotations,stats,groups,sources}) item.setEnabled(!value);
+        for(View item:new View[]{save,test,disconnect,user,url,password,allowHttp,automatic,library,annotations,stats,groups,sources,fonts,dictionaries,cloudFonts,cloudDictionaries}) item.setEnabled(!value);
         if(value) { status.setText("正在同步…"); save.setText("同步中…"); }
+    }
+    private String syncLabel(DavAccount account) {
+        return account.id.isEmpty()?"连接并同步":account.hasContent()?"立即同步":"保存设置";
+    }
+    private boolean hasSelection() {
+        return library.isChecked() || annotations.isChecked() || stats.isChecked() || groups.isChecked()
+                || sources.isChecked() || fonts.isChecked() || dictionaries.isChecked();
     }
     private void submit(boolean check) {
         if(working) return;
         getSystemService(android.view.inputmethod.InputMethodManager.class)
                 .hideSoftInputFromWindow(url.getWindowToken(),0);
         scroll.post(()->scroll.scrollTo(0,0));
-        if(!check && !library.isChecked() && !annotations.isChecked() && !stats.isChecked() && !groups.isChecked() && !sources.isChecked()) { message("请至少选择一项同步内容"); return; }
         String address=url.getText().toString().trim();
+        if(!check && !hasSelection()) {
+            // Revoking the last category must also work while offline.
+            DavAccount saved=DavAccount.get(this);
+            if(saved.id.isEmpty() || !saved.url.equals(address) || !saved.user.equals(user.getText().toString().trim())) {
+                message("连接新账号前请至少选择一项同步内容"); return;
+            }
+        }
         boolean http=allowHttp.isChecked() && address.equals(approvedAddress);
         CharSequence caption=save.getText();
         busy(true);
@@ -226,7 +290,8 @@ public final class CloudActivity extends Page {
             return;
         }
         Sync.configure(this,address,user.getText().toString(),password.getText().toString(),http,
-            automatic.isChecked(),library.isChecked(),annotations.isChecked(),stats.isChecked(),groups.isChecked(),sources.isChecked(),this::complete);
+            automatic.isChecked(),library.isChecked(),annotations.isChecked(),stats.isChecked(),groups.isChecked(),sources.isChecked(),
+            fonts.isChecked(),dictionaries.isChecked(),this::complete);
     }
     private void complete(Books.Book ignored,String text,boolean ok) {
         if(isDestroyed() || isFinishing()) return;
@@ -243,7 +308,7 @@ public final class CloudActivity extends Page {
             disconnect.setVisibility(View.VISIBLE);
             if(savedAddress.equals(url.getText().toString().trim())) password.setHint("已保存，留空沿用");
         }
-        save.setText(account.id.isEmpty()?"连接并同步":ok?"立即同步":"重新同步");
+        save.setText(ok || account.id.isEmpty()?syncLabel(account):"重新同步");
         if(scroll.getScrollY()>status.getBottom()) message(text);
         conflicts();
     }

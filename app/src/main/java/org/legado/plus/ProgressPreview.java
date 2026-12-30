@@ -90,16 +90,18 @@ final class ProgressPreview {
         boolean reading=book.lastOpened>0 || book.percent>0 || book.chapter>0;
         int current=book.chapter+1,total=book.count;
         if(stops!=null) {
-            total=stops.countBefore(book.linearCount);
+            total=stops.total();
             if(reading && book.chapter>=book.linearCount) return "附页  ·  共 "+total+" 章";
-            current=1+stops.countBefore(book.chapter);
+            var ranges=ChapterStops.Ranges.SINGLE;
             if(reading && stops.shared(book.chapter)) {
                 try {
                     Page page=load(book.chapter);
-                    if(page.known()) current+=page.ranges().slot(offset);
+                    if(page.known()) ranges=page.ranges();
                     else reading=false;
                 } catch(IOException unavailable) { reading=false; }
             }
+            current=stops.number(book.chapter,ranges,ranges.slot(offset));
+            if(current<=0) reading=false;
         }
         return (reading?"第 "+current+" 章  ·  ":"")+"共 "+total+" 章";
     }
@@ -123,7 +125,7 @@ final class ProgressPreview {
             String title=book.rich?"":store.chapters(book).get(index);
             var p=new TxtPosition(book.id,book.address(index),title,doc.optString("text"),book.rich,false);
             boolean shared=stops!=null && stops.shared(index);
-            var ranges=shared?stops.ranges(index,p,doc):ChapterStops.Ranges.SINGLE;
+            var ranges=stops==null?ChapterStops.Ranges.SINGLE:stops.ranges(index,p,doc);
             // Missing targets or aliases can hide a boundary. Avoid guessing
             // which marks belong here or comparing offsets in that case.
             boolean known=!book.rich || stops!=null && (!shared || stops.complete(index,ranges));

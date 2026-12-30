@@ -272,7 +272,7 @@ final class ReaderFindPanel {
             styleTab(chapterTab,local);
         }
         String status;
-        if(local) status="第 "+scan.section.number()+" 章 · "+
+        if(local) status=(scan.section.number()>0?"第 "+scan.section.number()+" 章":"本节")+" · "+
                 (initial?"仅查找本章正文":"找到 "+scan.total+" 处");
         else status=initial?(scan.pdf?"查找 PDF 文字层，跳过纯图片页":
                 scan.online?"仅查找本机已缓存正文，不会下载章节":"查找本书的正文内容"):
@@ -280,7 +280,7 @@ final class ReaderFindPanel {
         if(!initial && !busy && !scan.done && scan.error.isEmpty()) status+=" · 已暂停";
         if(scan.missing>0) status+=" · 未缓存 "+scan.missing+" 章";
         if(scan.noText>0) status+=" · "+scan.noText+" 页无文字";
-        if(scan.skipped>0) status+=" · 跳过 "+scan.skipped+(scan.pdf?" 页":" 章");
+        if(scan.skipped>0) status+=" · 跳过 "+scan.skipped+(scan.pdf?" 页":local?" 段":" 章");
         if(scan.total>scan.hits.size()) status+=" · 仅列出前 "+scan.hits.size()+" 处";
         if(!scan.error.isEmpty()) status+="\n"+scan.error;
         summary.setText(status);

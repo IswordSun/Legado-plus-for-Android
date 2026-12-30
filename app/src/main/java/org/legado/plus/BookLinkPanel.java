@@ -200,6 +200,10 @@ public final class BookLinkPanel extends Fragment {
                 if(dialog==d) { close(); p.pick(); }
             });
             p.rule(body);
+            method(p,body,"wifi","Wi-Fi 传书","接收书籍、字体、词典和书源",()->{
+                if(dialog==d) { close(); p.wifiTransfer(); }
+            });
+            p.rule(body);
             method(p,body,"plus","通过链接添加","自动匹配已启用的书源",()->{ if(dialog==d) edit(); });
         } else if(worker!=null) {
             LinearLayout row=p.row();

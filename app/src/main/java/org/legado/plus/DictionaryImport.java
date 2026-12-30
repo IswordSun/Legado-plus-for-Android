@@ -28,7 +28,7 @@ final class DictionaryImport {
     record Input(String name, Opener source) {}
     record Result(String name, int count, int skipped) {}
 
-    private static final int MAX_FILE = 512 * 1024 * 1024;
+    static final int MAX_FILE = 512 * 1024 * 1024;
     private static final int MAX_ENTRIES = 500_000;
     private static final String MISSING = "请选择同名的 .ifo、.idx 或 .idx.gz、.dict 或 .dict.dz，有 .syn 时请一并选择";
     private static final String INVALID = "词典格式不正确或文件不完整，请检查后重试";
@@ -38,6 +38,17 @@ final class DictionaryImport {
 
     private final Map<String,Input> files = new LinkedHashMap<>();
     private final String main;
+    private final File compiled;
+    private final String cloudName,cloudHash;
+
+    // Only ResourceSync feeds this route, after checking length and digest.
+    // The isolated parser must also verify every lookup record before publication.
+    DictionaryImport(File compiled,String cloudName,String cloudHash) {
+        this.compiled=compiled;
+        this.cloudName=cloudName;
+        this.cloudHash=cloudHash;
+        main="kld";
+    }
 
     static List<Input> select(Context context, List<Uri> files) throws IOException {
         checkSize(files);
@@ -69,6 +80,8 @@ final class DictionaryImport {
     }
 
     DictionaryImport(List<Input> inputs) throws IOException {
+        compiled=null;
+        cloudName=cloudHash=null;
         checkSize(inputs);
         String base = null, text = null;
         for (Input input : inputs) {
@@ -102,7 +115,7 @@ final class DictionaryImport {
         }
     }
 
-    String filename() { return files.get(main).name(); }
+    String filename() { return compiled==null?files.get(main).name():cloudHash+".kld"; }
 
     private static void checkCancelled() throws InterruptedIOException {
         if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException("词典导入已取消");
@@ -148,6 +161,8 @@ final class DictionaryImport {
             throw new IOException("词典临时目录不可用");
         String[] contents = dir.list();
         if (contents == null || contents.length != 0) throw new IOException("请使用空的词典临时目录");
+        if(compiled!=null) Files.move(compiled.toPath(),new File(dir,"source.kld").toPath(),
+                java.nio.file.StandardCopyOption.ATOMIC_MOVE);
         byte[] buffer = new byte[65536];
         for (Map.Entry<String,Input> entry : files.entrySet()) copy(dir, entry.getKey(), entry.getValue(), buffer);
         checkCancelled();
@@ -200,7 +215,7 @@ final class DictionaryImport {
             }
             if (title.isEmpty() || title.codePoints().anyMatch(cp -> Character.getType(cp) == Character.FORMAT))
                 title = filename().substring(0, filename().lastIndexOf('.')).trim();
-            return new Result(title, count, skipped);
+            return new Result(compiled==null?title:cloudName, count, skipped);
         } catch (IOException | JSONException invalid) {
             throw new IOException("词典索引校验失败，请重新导入");
         }

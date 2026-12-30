@@ -1,14 +1,9 @@
-// SPDX-License-Identifier: AGPL-3.0-only
-// Shared selector helper from Legado plus for Kindle.
 //! Legado's HTML rules use Jsoup predicates in otherwise ordinary CSS.
 //! Let the existing CSS engine handle combinators, lists, :not and :has.
 //! Predicate slots are evaluated on the element being matched, so a filter
 //! on an ancestor never accidentally runs on the selected descendant.
-use super::super::kindle_java_regex;
-use scraper::{
-    selector::{CssLocalName, CssString, NonTSPseudoClass, Parser, PseudoElement, Simple},
-    ElementRef,
-};
+use crate::kindle_java_regex;
+use scraper::{selector::{CssLocalName, CssString, NonTSPseudoClass, Parser, PseudoElement, Simple}, ElementRef};
 use selectors::{
     attr::{AttrSelectorOperation, AttrSelectorOperator, CaseSensitivity, NamespaceConstraint},
     matching::{self, MatchingContext},
@@ -23,25 +18,16 @@ const SLOT: &str = "-kl-jsoup-filter";
 #[derive(Debug)]
 enum Filter {
     Attribute(String, fancy_regex::Regex),
-    Contains {
-        own: bool,
-        needle: String,
-    },
-    Matches {
-        own: bool,
-        regex: fancy_regex::Regex,
-    },
+    Contains { own: bool, needle: String },
+    Matches { own: bool, regex: fancy_regex::Regex },
 }
 
 impl Filter {
     fn matches(&self, node: &ElementRef<'_>) -> bool {
-        let text = |own| {
-            super::extract_text(node, if own { "ownText" } else { "text" }).unwrap_or_default()
-        };
+        let text = |own| super::extract_text(node, if own { "ownText" } else { "text" })
+            .unwrap_or_default();
         match self {
-            Self::Attribute(name, regex) => node
-                .value()
-                .attr(name)
+            Self::Attribute(name, regex) => node.value().attr(name)
                 .is_some_and(|value| regex.is_match(value).unwrap_or(false)),
             Self::Contains { own, needle } => text(*own).to_lowercase().contains(needle),
             Self::Matches { own, regex } => regex.is_match(&text(*own)).unwrap_or(false),
@@ -59,22 +45,14 @@ fn balanced(input: &str, open: char, close: char) -> Option<usize> {
         } else if ch == '\\' {
             escaped = true;
         } else if let Some(q) = quote {
-            if ch == q {
-                quote = None;
-            }
-        } else if (ch == '\'' || ch == '"')
-            && open == '['
-            && depth == 1
-            && input[..at].trim_end().ends_with('=')
-        {
+            if ch == q { quote = None; }
+        } else if (ch == '\'' || ch == '"') && open == '[' && depth == 1 && input[..at].trim_end().ends_with('=') {
             quote = Some(ch);
         } else if ch == open {
             depth += 1;
         } else if ch == close {
             depth -= 1;
-            if depth == 0 {
-                return Some(at);
-            }
+            if depth == 0 { return Some(at); }
         }
     }
     None
@@ -86,7 +64,7 @@ fn slot(css: &mut String, filters: &mut Vec<Filter>, filter: Filter) {
 }
 
 fn attribute(css: &mut String, filters: &mut Vec<Filter>, token: &str) -> Option<()> {
-    let Some((lhs, value)) = token[1..token.len() - 1].split_once('=') else {
+    let Some((lhs, value)) = token[1..token.len()-1].split_once('=') else {
         css.push_str(token);
         return Some(());
     };
@@ -97,16 +75,8 @@ fn attribute(css: &mut String, filters: &mut Vec<Filter>, token: &str) -> Option
         css.push_str(token);
     } else if let Some(name) = lhs.strip_suffix('~') {
         let regex = kindle_java_regex::compile(value)?;
-        slot(
-            css,
-            filters,
-            Filter::Attribute(name.trim().to_ascii_lowercase(), regex),
-        );
-    } else if value.is_empty()
-        || value.contains('\\')
-        || value.ends_with(" i")
-        || value.ends_with(" s")
-    {
+        slot(css, filters, Filter::Attribute(name.trim().to_ascii_lowercase(), regex));
+    } else if value.is_empty() || value.contains('\\') || value.ends_with(" i") || value.ends_with(" s") {
         css.push_str(token);
     } else {
         // Jsoup accepts unquoted values such as og:novel:book_name.
@@ -134,17 +104,11 @@ fn rewrite(mut input: &str) -> Option<(String, Vec<Filter>)> {
             attribute(&mut css, &mut filters, &input[..end])?;
             input = &input[end..];
         } else {
-            let name = input[1..]
-                .split(|c: char| !c.is_ascii_alphabetic())
-                .next()?;
-            let tail = &input[1 + name.len()..];
+            let name = input[1..].split(|c: char| !c.is_ascii_alphabetic()).next()?;
+            let tail = &input[1+name.len()..];
             let name = name.to_ascii_lowercase();
-            if !tail.starts_with('(')
-                || !matches!(
-                    name.as_str(),
-                    "contains" | "containsown" | "matches" | "matchesown" | "eq" | "gt" | "lt"
-                )
-            {
+            if !tail.starts_with('(') || !matches!(name.as_str(),
+                "contains" | "containsown" | "matches" | "matchesown" | "eq" | "gt" | "lt") {
                 css.push(':');
                 input = &input[1..];
                 continue;
@@ -154,17 +118,8 @@ fn rewrite(mut input: &str) -> Option<(String, Vec<Filter>)> {
             let own = name.ends_with("own");
             match name.as_str() {
                 "contains" | "containsown" => {
-                    if arg.is_empty() {
-                        return None;
-                    }
-                    slot(
-                        &mut css,
-                        &mut filters,
-                        Filter::Contains {
-                            own,
-                            needle: arg.to_lowercase(),
-                        },
-                    );
+                    if arg.is_empty() { return None; }
+                    slot(&mut css, &mut filters, Filter::Contains { own, needle: arg.to_lowercase() });
                 }
                 "matches" | "matchesown" => {
                     let regex = kindle_java_regex::compile(arg)?;
@@ -177,11 +132,10 @@ fn rewrite(mut input: &str) -> Option<(String, Vec<Filter>)> {
                         "eq" => write!(css, ":nth-child({})", n.checked_add(1)?),
                         "gt" => write!(css, ":nth-child(n+{})", n.checked_add(2)?),
                         _ => write!(css, ":nth-child(-n+{n})"),
-                    }
-                    .ok()?;
+                    }.ok()?;
                 }
             }
-            input = &tail[end + 1..];
+            input = &tail[end+1..];
         }
     }
     css.push_str(input);
@@ -196,25 +150,11 @@ struct Node<'a, 'f> {
 
 impl Element for Node<'_, '_> {
     type Impl = Simple;
-    fn attr_matches(
-        &self,
-        ns: &NamespaceConstraint<&Namespace>,
-        name: &CssLocalName,
-        op: &AttrSelectorOperation<&CssString>,
-    ) -> bool {
+    fn attr_matches(&self, ns: &NamespaceConstraint<&Namespace>, name: &CssLocalName,
+                    op: &AttrSelectorOperation<&CssString>) -> bool {
         if &*name.0 == SLOT {
-            if let AttrSelectorOperation::WithValue {
-                operator: AttrSelectorOperator::Equal,
-                value,
-                ..
-            } = op
-            {
-                if let Some(filter) = value
-                    .0
-                    .parse::<usize>()
-                    .ok()
-                    .and_then(|i| self.filters.get(i))
-                {
+            if let AttrSelectorOperation::WithValue { operator: AttrSelectorOperator::Equal, value, .. } = op {
+                if let Some(filter) = value.0.parse::<usize>().ok().and_then(|i| self.filters.get(i)) {
                     return filter.matches(&self.el);
                 }
             }
@@ -230,73 +170,31 @@ impl Element for Node<'_, '_> {
         self.el.first_element_child().map(|el| Self { el, ..*self })
     }
     fn next_sibling_element(&self) -> Option<Self> {
-        self.el
-            .next_sibling_element()
-            .map(|el| Self { el, ..*self })
+        self.el.next_sibling_element().map(|el| Self { el, ..*self })
     }
     fn prev_sibling_element(&self) -> Option<Self> {
-        self.el
-            .prev_sibling_element()
-            .map(|el| Self { el, ..*self })
+        self.el.prev_sibling_element().map(|el| Self { el, ..*self })
     }
     fn containing_shadow_host(&self) -> Option<Self> {
-        self.el
-            .containing_shadow_host()
-            .map(|el| Self { el, ..*self })
+        self.el.containing_shadow_host().map(|el| Self { el, ..*self })
     }
-    fn opaque(&self) -> OpaqueElement {
-        self.el.opaque()
-    }
-    fn parent_node_is_shadow_root(&self) -> bool {
-        self.el.parent_node_is_shadow_root()
-    }
-    fn is_pseudo_element(&self) -> bool {
-        self.el.is_pseudo_element()
-    }
-    fn is_html_element_in_html_document(&self) -> bool {
-        self.el.is_html_element_in_html_document()
-    }
-    fn has_local_name(&self, name: &CssLocalName) -> bool {
-        self.el.has_local_name(name)
-    }
-    fn has_namespace(&self, ns: &Namespace) -> bool {
-        self.el.has_namespace(ns)
-    }
-    fn is_same_type(&self, other: &Self) -> bool {
-        self.el.is_same_type(&other.el)
-    }
-    fn is_link(&self) -> bool {
-        self.el.is_link()
-    }
-    fn is_html_slot_element(&self) -> bool {
-        self.el.is_html_slot_element()
-    }
-    fn is_empty(&self) -> bool {
-        self.el.is_empty()
-    }
-    fn is_root(&self) -> bool {
-        self.el.is_root()
-    }
-    fn has_id(&self, id: &CssLocalName, case: CaseSensitivity) -> bool {
-        self.el.has_id(id, case)
-    }
-    fn has_class(&self, name: &CssLocalName, case: CaseSensitivity) -> bool {
-        self.el.has_class(name, case)
-    }
-    fn is_part(&self, name: &CssLocalName) -> bool {
-        self.el.is_part(name)
-    }
-    fn imported_part(&self, name: &CssLocalName) -> Option<CssLocalName> {
-        self.el.imported_part(name)
-    }
-    fn apply_selector_flags(&self, flags: matching::ElementSelectorFlags) {
-        self.el.apply_selector_flags(flags)
-    }
-    fn match_non_ts_pseudo_class(
-        &self,
-        pc: &NonTSPseudoClass,
-        ctx: &mut MatchingContext<Simple>,
-    ) -> bool {
+    fn opaque(&self) -> OpaqueElement { self.el.opaque() }
+    fn parent_node_is_shadow_root(&self) -> bool { self.el.parent_node_is_shadow_root() }
+    fn is_pseudo_element(&self) -> bool { self.el.is_pseudo_element() }
+    fn is_html_element_in_html_document(&self) -> bool { self.el.is_html_element_in_html_document() }
+    fn has_local_name(&self, name: &CssLocalName) -> bool { self.el.has_local_name(name) }
+    fn has_namespace(&self, ns: &Namespace) -> bool { self.el.has_namespace(ns) }
+    fn is_same_type(&self, other: &Self) -> bool { self.el.is_same_type(&other.el) }
+    fn is_link(&self) -> bool { self.el.is_link() }
+    fn is_html_slot_element(&self) -> bool { self.el.is_html_slot_element() }
+    fn is_empty(&self) -> bool { self.el.is_empty() }
+    fn is_root(&self) -> bool { self.el.is_root() }
+    fn has_id(&self, id: &CssLocalName, case: CaseSensitivity) -> bool { self.el.has_id(id, case) }
+    fn has_class(&self, name: &CssLocalName, case: CaseSensitivity) -> bool { self.el.has_class(name, case) }
+    fn is_part(&self, name: &CssLocalName) -> bool { self.el.is_part(name) }
+    fn imported_part(&self, name: &CssLocalName) -> Option<CssLocalName> { self.el.imported_part(name) }
+    fn apply_selector_flags(&self, flags: matching::ElementSelectorFlags) { self.el.apply_selector_flags(flags) }
+    fn match_non_ts_pseudo_class(&self, pc: &NonTSPseudoClass, ctx: &mut MatchingContext<Simple>) -> bool {
         self.el.match_non_ts_pseudo_class(pc, ctx)
     }
     fn match_pseudo_element(&self, pe: &PseudoElement, ctx: &mut MatchingContext<Simple>) -> bool {
@@ -318,43 +216,26 @@ impl Query {
         Some(Self { selectors, filters })
     }
 
-    fn select<'a>(
-        &self,
-        nodes: impl Iterator<Item = ElementRef<'a>>,
-        scope: Option<ElementRef<'a>>,
-    ) -> Vec<ElementRef<'a>> {
+    fn select<'a>(&self, nodes: impl Iterator<Item = ElementRef<'a>>,
+                  scope: Option<ElementRef<'a>>) -> Vec<ElementRef<'a>> {
         let mut indices = NthIndexCache::default();
-        nodes
-            .filter(|el| {
-                let mut ctx = MatchingContext::new(
-                    matching::MatchingMode::Normal,
-                    None,
-                    &mut indices,
-                    matching::QuirksMode::NoQuirks,
-                    matching::NeedsSelectorFlags::No,
-                    matching::IgnoreNthChildForInvalidation::No,
-                );
-                ctx.scope_element = scope.map(|root| root.opaque());
-                let node = Node {
-                    el: *el,
-                    filters: &self.filters,
-                };
-                self.selectors
-                    .0
-                    .iter()
-                    .any(|s| matching::matches_selector(s, 0, None, &node, &mut ctx))
-            })
-            .collect()
+        nodes.filter(|el| {
+            let mut ctx = MatchingContext::new(
+                matching::MatchingMode::Normal, None, &mut indices,
+                matching::QuirksMode::NoQuirks, matching::NeedsSelectorFlags::No,
+                matching::IgnoreNthChildForInvalidation::No,
+            );
+            ctx.scope_element = scope.map(|root| root.opaque());
+            let node = Node { el: *el, filters: &self.filters };
+            self.selectors.0.iter().any(|s| matching::matches_selector(s, 0, None, &node, &mut ctx))
+        }).collect()
     }
 }
 
 // Reuse the compiled predicate for repeated chapter rows without retaining
 // pages, DOM nodes or chapter text. Invalid patterns never broaden a search.
-pub(super) fn select<'a>(
-    rule: &str,
-    nodes: impl Iterator<Item = ElementRef<'a>>,
-    scope: Option<ElementRef<'a>>,
-) -> Vec<ElementRef<'a>> {
+pub(super) fn select<'a>(rule: &str, nodes: impl Iterator<Item = ElementRef<'a>>,
+                        scope: Option<ElementRef<'a>>) -> Vec<ElementRef<'a>> {
     thread_local! {
         static LAST: std::cell::RefCell<Option<(String, Option<Query>)>> = const { std::cell::RefCell::new(None) };
     }
@@ -362,10 +243,7 @@ pub(super) fn select<'a>(
         if cache.as_ref().is_none_or(|(key, _)| key != rule) {
             *cache = Some((rule.to_owned(), Query::compile(rule)));
         }
-        cache
-            .as_ref()
-            .and_then(|(_, query)| query.as_ref())
-            .map(|query| query.select(nodes, scope))
-            .unwrap_or_default()
+        cache.as_ref().and_then(|(_, query)| query.as_ref())
+            .map(|query| query.select(nodes, scope)).unwrap_or_default()
     })
 }

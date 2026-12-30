@@ -11,6 +11,8 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
+        <activity android:name="org.legado.plus.WifiTransferActivity" android:exported="false"
+            android:configChanges="orientation|screenSize|keyboardHidden"/>
         <activity android:name="org.legado.plus.BookActivity" android:exported="false"/>
         <activity android:name="org.legado.plus.CatalogActivity" android:exported="false"
             android:configChanges="orientation|screenSize|keyboardHidden" android:windowSoftInputMode="adjustResize"/>
@@ -20,6 +22,7 @@
         <activity android:name="org.legado.plus.UpdateActivity" android:exported="false"/>
         <provider android:name="org.legado.plus.UpdateProvider" android:exported="false"
             android:authorities="${applicationId}.updates" android:grantUriPermissions="true"/>
+        <activity android:name="org.legado.plus.ReadingResourcesActivity" android:exported="false"/>
         <activity android:name="org.legado.plus.CloudActivity" android:exported="false"/>
         <activity android:name="org.legado.plus.BoxReadingActivity" android:exported="false"
             android:configChanges="orientation|screenSize|keyboardHidden"/>

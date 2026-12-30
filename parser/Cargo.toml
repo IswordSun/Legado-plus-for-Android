@@ -5,11 +5,14 @@ edition = "2021"
 publish = false
 
 [dependencies]
+anyhow = "1"
+ego-tree = "0.6"
 jsonpath_lib = "0.3"
 fancy-regex = "=0.21.0"
 sxd-xpath = "0.4"
 selectors = "0.25"
 base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 cssparser = "0.31"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -19,6 +22,8 @@ quick-xml = "=0.39.4"
 sxd-document = "0.3"
 md-5 = "0.10"
 sha2 = "0.10"
+sha1 = "0.10"
+hmac = "0.12"
 hex = "0.4"
 libc = "0.2"
 url = "=2.5.8"
@@ -27,6 +32,14 @@ encoding_rs = "0.8"
 tempfile = "3"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 zip = { version = "=9.9.0", default-features = false, features = ["deflate-flate2"] }
+
+# Use the same interpreter as the Kindle worker. Only 32-bit ARM lacks
+# pregenerated musl bindings in this version of rquickjs-sys.
+[target.'cfg(not(target_arch = "arm"))'.dependencies]
+rquickjs = "=0.7.0"
+
+[target.'cfg(target_arch = "arm")'.dependencies]
+rquickjs = { version = "=0.7.0", features = ["bindgen"] }
 
 [profile.release]
 strip = "symbols"

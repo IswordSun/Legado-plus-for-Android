@@ -5,6 +5,8 @@ import android.content.Intent;
 
 /** Only compiled by --plus-lab. The lab helper also rejects non-loopback QR data. */
 final class Entry {
+    static final boolean TRANSFER_LOOPBACK = true;
+
     // Preserve the source URL for the parser while exercising the real request
     // path against generated pages. The lab network gate still requires loopback.
     static java.net.URL sourceEndpoint(java.net.URL url) throws java.io.IOException {

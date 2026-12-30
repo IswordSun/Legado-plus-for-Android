@@ -82,6 +82,8 @@ final class Words {
         return new Catalog(items,DatabaseUtils.longForQuery(db,"SELECT manual FROM options",null)!=0);
     }
 
+    File dictionary(Dict dict) { return new File(dir,dict.id()); }
+
     Catalog catalog() throws IOException { return access(Words::readCatalog); }
     void manual(boolean manual) throws IOException {
         access(db->{db.execSQL("UPDATE options SET manual=?",new Object[]{manual?1:0});return null;});

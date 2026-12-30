@@ -524,7 +524,7 @@ final class SourceManager {
         hideKeyboard();
         remember();
         SourceRule rule=state.sources.rules.get(item.url);
-        try { SourceSessions.address(p,rule); }
+        try { if(!rule.formLogin()) SourceSessions.address(p,rule); }
         catch(Online.Problem unsupported) {
             new AlertDialog.Builder(p).setTitle("此书源暂不支持本机登录")
                     .setMessage(unsupported.getMessage()).setPositiveButton("知道了",null).show();

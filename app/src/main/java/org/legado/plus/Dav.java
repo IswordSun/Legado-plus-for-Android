@@ -15,7 +15,8 @@ final class Dav {
     private static final int LIMIT=4*1024*1024, TIMEOUT=15000;
     private final String base, authorization;
     private final DavAccount account;
-    private boolean directories, files;
+    private static final String RESOURCES=ROOT+"files_v1/";
+    private boolean directories, files, resources;
     static final class Problem extends IOException {
         Problem(String message) { super(message); }
     }
@@ -187,6 +188,7 @@ final class Dav {
                 byte[] buffer=new byte[8192];
                 int limit=path.startsWith(ROOT+"book_file_") ? 1024 :
                         path.startsWith(ROOT+"cover_thumbnail_") ? 283994 :
+                        ResourceSync.index(path) ? ResourceSync.INDEX_BYTES :
                         path.equals(ROOT+ReadingStats.DOMAIN+".json") ? ReadingLedger.LIMIT :
                         path.equals(ROOT+ShelfDocument.DOMAIN+".json") ? ShelfDocument.LIMIT : LIMIT;
                 for (int n;(n=in.read(buffer))!=-1;) {
@@ -208,8 +210,12 @@ final class Dav {
     }
 
     private boolean put(String path,String tag,Body body,File file) throws IOException {
-        if (file==null && tag==null && !directories) {
+        boolean resource=path.startsWith(RESOURCES);
+        if ((file==null || resource) && tag==null && !directories) {
             mkdir("kindle-legado/"); mkdir(ROOT); directories=true;
+        }
+        if(resource) {
+            if(!resources) { mkdir(RESOURCES); resources=true; }
         } else if (file!=null && !files) {
             mkdir("legado/"); mkdir(BOOKS); files=true;
         }
@@ -239,7 +245,9 @@ final class Dav {
 
     JSONObject sync(String name,String empty,Merge merge) throws Exception {
         boolean stats=ReadingStats.DOMAIN.equals(name);
-        return update(name,stats?ReadingLedger.LIMIT:LIMIT,stats?"PUT reading statistics":
+        boolean index=ResourceSync.index(ROOT+name+".json");
+        return update(name,stats?ReadingLedger.LIMIT:index?ResourceSync.INDEX_BYTES:LIMIT,
+                index?"PUT reading resources":stats?"PUT reading statistics":
                 EditionSync.DOMAIN.equals(name)?"PUT shelf editions":
                 CoverSync.EDITS.equals(name) || CoverSync.ORIGINALS.equals(name)?"PUT covers":null,previous->{
             String text=previous==null?empty:previous.text;
@@ -269,7 +277,7 @@ final class Dav {
             T current=decoder.read(was);
             Body changed=merge.apply(current);
             if(changed==null) return current;
-            if(changed.length>limit) throw new Problem("同步文件超过 "+(limit/1024/1024)+" MiB，已保留原文件");
+            if(changed.length>limit) throw new Problem("同步文件超过 "+(limit<1048576?limit/1024+" KiB":limit/1048576+" MiB")+"，已保留原文件");
             try {
                 if(put(path,was==null ? null : was.tag,changed,null)) return current;
             } catch(IOException lost) {
@@ -311,17 +319,42 @@ final class Dav {
     // Check the complete stored bytes before creating a locator. Never blindly
     // resend a possibly large original and never publish a different object.
     private void verifyOriginal(String name,String hash,long remaining) throws Exception {
-        HttpURLConnection c=connect(BOOKS+name);
+        verified(BOOKS+name,hash,remaining,null);
+    }
+
+    void publishResource(ResourceSync.Item item,File file) throws Exception {
+        String path=RESOURCES+item.filename();
+        if(file.length()!=item.bytes()) throw new Problem("本机文件已更改，请重新同步");
+        try {
+            if(put(path,null,null,file)) return;
+        } catch(IOException lost) {
+            if(!interrupted("PUT reading resource",lost)) throw lost;
+        }
+        // A concurrent PUT or interrupted response can leave an orphaned file.
+        verified(path,item.id(),item.bytes(),null);
+    }
+
+    void downloadResource(ResourceSync.Item item,File target) throws Exception {
+        try(FileOutputStream output=new FileOutputStream(target)) {
+            verified(RESOURCES+item.filename(),item.id(),item.bytes(),output);
+            output.getFD().sync();
+        }
+    }
+
+    private void verified(String path,String hash,long remaining,OutputStream out) throws Exception {
+        HttpURLConnection c=connect(path);
         try {
             int code=c.getResponseCode();
             check(code);
-            if(code!=200) throw new Problem("服务器没有返回完整的原书");
+            if(code!=200 || (c.getContentLengthLong()>=0 && c.getContentLengthLong()!=remaining))
+                throw new Problem("服务器没有返回完整文件");
             java.security.MessageDigest md=java.security.MessageDigest.getInstance("SHA-256");
             try(InputStream in=c.getInputStream()) {
                 byte[] buf=new byte[32768];
                 for(int n;(n=in.read(buf))!=-1;) {
                     if((remaining-=n)<0) throw new Problem("云端同名文件内容不一致");
                     md.update(buf,0,n);
+                    if(out!=null) out.write(buf,0,n);
                 }
             }
             if(remaining!=0 || !Wire.hex(md.digest()).equals(hash))

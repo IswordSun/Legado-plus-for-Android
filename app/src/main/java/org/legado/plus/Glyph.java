@@ -71,6 +71,7 @@ final class Glyph extends View {
             case "next": return R.drawable.ic_next;
             case "go": return R.drawable.ic_go;
             case "file": return R.drawable.ic_file;
+            case "wifi": return R.drawable.ic_wifi;
             case "scan": return R.drawable.ic_scan;
             case "read": return R.drawable.ic_read;
             case "tune": return R.drawable.ic_tune;

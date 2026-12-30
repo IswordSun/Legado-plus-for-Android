@@ -90,8 +90,8 @@ static void formatting(projection *p, const kl_epub *e) {
     for (size_t i = 0; i < d->glyph_style_count; ++i) {
         const kl_core_glyph_style_span *s = &d->glyph_styles[i];
         if (!span(p, d, s->start, s->end)) continue;
-        emit(p, ",\"scale\":%d,\"flags\":%d,\"family\":%d,\"gray\":%d,\"lineHeight\":%d}",
-             s->scale ? s->scale : 1000, s->flags, s->family, s->gray, s->line_height);
+        emit(p, ",\"scale\":%d,\"flags\":%d,\"family\":%d,\"gray\":%d,\"rgb\":%u,\"lineHeight\":%d}",
+             s->scale ? s->scale : 1000, s->flags, s->family, s->gray, s->rgb, s->line_height);
     }
     emit(p, "]");
     begin_array(p, "blocks");
@@ -103,6 +103,10 @@ static void formatting(projection *p, const kl_epub *e) {
         while (h < e->heading_count && e->headings[h].start < b->start) ++h;
         if (h < e->heading_count && e->headings[h].start == b->start && e->headings[h].end == b->end)
             s = &e->headings[h];
+        if (kl_core_vertical_at(d->vertical_rl,d->flow_breaks,d->flow_count,b->start) && s->paragraph) {
+            if (s->left_margin) emit(p, ",\"columnInset\":%d", s->left_margin);
+            if (s->column_margin) emit(p, ",\"columnMargin\":%d", s->column_margin);
+        }
         emit(p, ",\"kind\":%d,\"level\":%u,\"align\":%d,\"scale\":%d,\"weight\":%d,\"indent\":%d,\"rule\":%d}",
              (int)b->kind, b->level, s->level ? s->align : KL_CORE_ALIGN_LEFT, s->scale ? s->scale : 1000,
              s->weight, s->indent_units, s->rule);
@@ -126,6 +130,17 @@ static void resources(projection *p, const kl_epub *e, const image_table *images
             const image_path *img = &images->paths[j];
             if (strcmp(img->target, r->target)) continue;
             if (!span(p, d, r->start, r->end)) break;
+            if (kl_core_vertical_at(d->vertical_rl,d->flow_breaks,d->flow_count,r->start)) {
+                // CSS width and height refer to the upright bitmap. A long
+                // strip of missing characters can be one em wide but five tall.
+                int w = (r->sizing.percent & 1) || r->sizing.width >= 0 ? 0 : -r->sizing.width;
+                int h = (r->sizing.percent & 2) || r->sizing.height >= 0 ? 0 : -r->sizing.height;
+                if (w) emit(p, ",\"widthEm\":%d", w);
+                if (h) emit(p, ",\"heightEm\":%d", h);
+                int em = w ? w : h;
+                if (em && em <= 1500 && h <= 1500 && !(r->sizing.percent & 3))
+                    emit(p, ",\"glyphEm\":%d", em);
+            }
             emit(p, ",\"width\":%d,\"height\":%d,\"file\":", r->width, r->height);
             quoted(p, img->file);
             emit(p, "}");
@@ -208,6 +223,15 @@ static int save_projection(const char *dest, const kl_epub *e, const kl_book_not
         const kl_core_document *d = &e->document;
         emit(&p, "{\"document\":\"%016" PRIx64 "\",\"text\":", kl_core_reader_text_hash(d->text, d->length));
         quoted(&p, d->text);
+        emit(&p, ",\"verticalRl\":%s", d->vertical_rl ? "true" : "false");
+        emit(&p, ",\"verticalLayout\":9");
+        if (d->viewport_svg && !e->opening_title[0]) emit(&p, ",\"viewportSvg\":true");
+        if (d->flow_count) {
+            emit(&p, ",\"flowBreaks\":[");
+            for (size_t i=0; i<d->flow_count; i++)
+                emit(&p, "%s%zu", i ? "," : "", d->flow_breaks[i]);
+            emit(&p, "]");
+        }
         emit(&p, ",\"chapterOpening\":{\"number\":");
         quoted(&p, e->opening_number);
         emit(&p, ",\"title\":");
@@ -217,6 +241,13 @@ static int save_projection(const char *dest, const kl_epub *e, const kl_book_not
         resources(&p, e, images);
         anchors(&p, d);
         footnotes(&p, e, notes);
+        begin_array(&p, "endnotes");
+        for (size_t i = 0; i < e->endnote_count; ++i) {
+            const kl_epub_endnote *ref = &e->endnotes[i];
+            if (span(&p, d, ref->start, ref->end))
+                emit(&p, ",\"target\":%u,\"targetEnd\":%u}", ref->target, ref->target_end);
+        }
+        emit(&p, "]");
         emit(&p, "}");
         if (!fclose(p.out) && !p.failed) rc = rename(tmp, dest);
     } else close(fd);
@@ -265,6 +296,7 @@ cleanup:
     kl_book_notes_close(&notes);
     clear_links(&epub);
     free(epub.headings);
+    free(epub.endnotes);
     free(epub.soft_wraps);
     kl_core_document_free(&epub.document);
     free(images);

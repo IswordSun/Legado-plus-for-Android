@@ -61,17 +61,22 @@ final class Publication {
         dir.delete();
     }
 
+    static long fileLimit(String type) throws IOException {
+        return switch(type) {
+            case "txt" -> TxtIndex.MAX_FILE;
+            case "epub","pdf","cbz" -> 0xffffffffL;
+            case "mobi","azw3" -> 512L * MIB;
+            case "fb2","fbz","html","docx","rtf" -> 16L * MIB;
+            default -> throw new Problem("不支持的原书格式");
+        };
+    }
+
     static String copy(File dir, InputStream raw, String type) throws IOException {
         MessageDigest hash = TxtIndex.sha256();
         try (OutputStream out = new FileOutputStream(original(dir, type))) {
             byte[] buffer = new byte[65536];
             // engine/local_books.rs Format::limit. Apply while streaming, before conversion.
-            long limit = switch(type) {
-                case "epub","pdf","cbz" -> 0xffffffffL;
-                case "mobi","azw3" -> 512L * MIB;
-                case "fb2","fbz","html","docx","rtf" -> 16L * MIB;
-                default -> throw new Problem("不支持的原书格式");
-            };
+            long limit = fileLimit(type);
             long total = 0;
             for (int n; (n = raw.read(buffer)) != -1;) {
                 if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException("导入已取消");
@@ -294,6 +299,14 @@ final class Publication {
             else if (fixed || !file.isFile()) run(dir, "page", Integer.toString(index), w, h, Boolean.toString(single));
             // viewport.json is a per-book reply, read it before a second request can run.
             value = json(file, 8 * MIB);
+            // Older projections lack vertical margins, covers or named ink colours.
+            // Rebuild from the same spine, retaining the source coordinates.
+            if (!fixed && "epub".equals(b.format) && (!value.has("verticalRl") ||
+                    value.optInt("verticalLayout")<8 ||
+                    (value.optBoolean("verticalRl") && value.optInt("verticalLayout")<9))) {
+                run(dir, "page", Integer.toString(index), w, h, Boolean.toString(single));
+                value = json(file, 8 * MIB);
+            }
         }
         if (!(value.opt("text") instanceof String)) throw new Problem("章节内容无效");
         JSONArray images = value.optJSONArray("images");

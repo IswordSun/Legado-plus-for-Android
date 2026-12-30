@@ -58,11 +58,16 @@ final class Online {
     private static String field(JSONObject obj,String key) {
         return obj.isNull(key)?"":obj.optString(key).trim();
     }
-    private static JSONObject parse(Context app,String stage,String raw,OnlineRequest response) throws IOException {
+    private JSONObject parse(SourceRule r,String stage,String raw,OnlineRequest response) throws IOException {
+        return parse(r,stage,raw,response,null);
+    }
+    private JSONObject parse(SourceRule r,String stage,String raw,OnlineRequest response,
+                                    String nextChapter) throws IOException {
         OnlineRequest.check();
         try {
-            return OnlineParser.parse(app,stage,raw,response.url,response.body);
-        } catch(OnlineParser.Problem invalid) {
+            return SourceScriptState.parse(app,account,r,stage,raw,response.url,response.body,nextChapter);
+        } catch(Problem problem) { throw problem; }
+        catch(OnlineParser.Problem invalid) {
             throw new Problem(invalid.getMessage());
         } catch(IOException error) {
             OnlineRequest.check();
@@ -92,10 +97,10 @@ final class Online {
             String raw=r.json();
             JSONObject rule=new JSONObject(raw);
             String target=field(rule,"searchUrl");
-            if(target.isEmpty()) target=field(rule,"ruleSearchUrl").replace("searchKey","{{key}}").replace("searchPage","{{page}}");
+            if(target.isEmpty()) target=field(rule,"ruleSearchUrl");
             if(target.isEmpty()) throw new Problem("书源未提供搜索地址");
             OnlineRequest pageData=OnlineRequest.get(app,rule,r,target,keyword.trim(),page);
-            JSONObject result=parse(app,"search",raw,pageData);
+            JSONObject result=parse(r,"search",raw,pageData);
             JSONArray items=result.getJSONArray("items"), rows=new JSONArray();
             Set<String> urls=new HashSet<>();
             for(int i=0;i<items.length();i++) {
@@ -116,7 +121,7 @@ final class Online {
         try {
             String raw=r.json(), url=hit.getString("bookUrl");
             OnlineRequest response=OnlineRequest.get(app,new JSONObject(raw),r,url,"",1);
-            JSONObject parsed=parse(app,"info",raw,response);
+            JSONObject parsed=parse(r,"info",raw,response);
             JSONObject detail=new JSONObject();
             identify(detail,r);
             for(String key:new String[]{"name","author","intro","lastChapter","kind","wordCount","updateTime"}) {
@@ -135,24 +140,86 @@ final class Online {
         } catch(JSONException invalid) { throw new Problem("无法读取图书详情"); }
     }
 
+    // Some sources return the full set of pages up front, others provide a
+    // single continuation on each page. Respect the first page's order, never
+    // follow each branch recursively, and keep the original per-request limits.
+    private static final class Pages {
+        final Deque<String> pending=new ArrayDeque<>();
+        final Set<String> seen=new HashSet<>();
+        final OnlineBook book;
+        final int limit;
+        int count;
+        boolean listed;
+
+        Pages(String first,OnlineBook book) {
+            this.book=book;
+            limit=book==null?128:64;
+            pending.add(first);
+        }
+
+        String next() throws IOException {
+            while(!pending.isEmpty()) {
+                String target=pending.removeFirst();
+                if(!seen.add(OnlineRequest.pageKey(target))) continue;
+                if(++count>limit) throw excessive();
+                return target;
+            }
+            return "";
+        }
+
+        Problem excessive() {
+            return new Problem(book==null?"目录分页过多，请换源":"正文分页过多，请换源");
+        }
+
+        boolean accept(String requested,String landed) throws IOException {
+            String key=OnlineRequest.pageKey(requested,landed);
+            if(key.equals(OnlineRequest.pageKey(requested))) return true;
+            if(count>1 && book!=null && (book.hasChapterPage(key) ||
+                    book.hasChapterPage(OnlineRequest.pageKey(landed)))) return false;
+            return seen.add(key);
+        }
+
+        void follow(String base,JSONObject parsed) throws IOException,JSONException {
+            if(listed) return;
+            JSONArray links=parsed.optJSONArray("nextUrls");
+            int length=links==null?1:links.length();
+            Set<String> fresh=new HashSet<>();
+            for(int i=0;i<length;i++) {
+                String value=links==null?field(parsed,"nextUrl"):links.getString(i).trim();
+                if(value.isEmpty() || value.startsWith("#")) continue;
+                String url=link(base,value);
+                String key=OnlineRequest.pageKey(url);
+                if(seen.contains(key)) {
+                    if(length==1 && !OnlineRequest.hasFragment(url)) throw new Problem(book==null?
+                        "目录分页链接重复，已保留原目录":"正文分页链接重复，未保存不完整的章节");
+                    continue;
+                }
+                if(!fresh.add(key) || (book!=null && book.hasChapterPage(key))) continue;
+                if(count+pending.size()>=limit) throw excessive();
+                pending.addLast(url);
+                if(count>1) break;
+            }
+            listed=pending.size()>1;
+        }
+    }
+
     JSONArray toc(JSONObject info) throws IOException {
         SourceRule r=match(info);
         String raw=r.json();
         try {
             JSONObject spec=new JSONObject(raw);
-            Set<String> visited=new HashSet<>(), seen=new HashSet<>();
+            Set<String> seen=new HashSet<>();
             List<JSONObject> rows=new ArrayList<>();
-            String url=info.getString("tocUrl");
+            Pages pages=new Pages(info.getString("tocUrl"),null);
             boolean reverse=false;
             String volume="";
-            for(int page=1;!url.isEmpty();page++) {
-                if(!visited.add(url)) throw new Problem("目录分页链接重复，已保留原目录");
-                if(page>128) throw new Problem("目录分页过多，请换源");
-                OnlineRequest response=OnlineRequest.get(app,spec,r,url,"",page);
-                JSONObject parsed=parse(app,"toc",raw,response);
+            for(String url;!(url=pages.next()).isEmpty();) {
+                OnlineRequest response=OnlineRequest.get(app,spec,r,url,"",pages.count);
+                if(!pages.accept(url,response.url)) continue;
+                JSONObject parsed=parse(r,"toc",raw,response);
                 JSONArray items=parsed.getJSONArray("items");
                 if(items.length()==0) throw new Problem("目录分页为空，已保留原目录");
-                if(page==1) reverse=parsed.optBoolean("reverse");
+                if(pages.count==1) reverse=parsed.optBoolean("reverse");
                 for(int i=0;i<items.length();i++) {
                     JSONObject row=items.getJSONObject(i);
                     // A volume label isn't a readable chapter, even if it has a placeholder URL.
@@ -164,7 +231,7 @@ final class Online {
                     if(!volume.isEmpty()) row.put("volume",volume);
                     rows.add(row.put("url",address));
                 }
-                url=link(response.url,field(parsed,"nextUrl"));
+                pages.follow(response.url,parsed);
             }
             if(rows.isEmpty()) throw new Problem("未找到可读章节，请检查目录规则");
             if(reverse) Collections.reverse(rows);
@@ -376,26 +443,25 @@ final class Online {
         String raw=r.json();
         try {
             JSONObject spec=new JSONObject(raw);
-            Set<String> visited=new HashSet<>();
-            String next=address;
+            Pages pages=new Pages(address,book);
+            int index=book.index(address);
+            String boundary=index<0?"":book.link((index+1)%book.titles().size());
             StringBuilder text=new StringBuilder();
             int bytes=0;
             OnlineArt art=new OnlineArt();
-            for(int page=1;!next.isEmpty();page++) {
-                if(!visited.add(next)) throw new Problem("正文分页链接重复，未保存不完整的章节");
-                if(page>64) throw new Problem("正文分页过多，请换源");
-                OnlineRequest response=OnlineRequest.get(app,spec,r,next,"",page);
-                JSONObject parsed=parse(app,"content",raw,response);
+            for(String next;!(next=pages.next()).isEmpty();) {
+                OnlineRequest response=OnlineRequest.get(app,spec,r,next,"",pages.count);
+                if(!pages.accept(next,response.url)) continue;
+                JSONObject parsed=parse(r,"content",raw,response,boundary);
                 String part=parsed.optString("text","");
                 if(part.trim().isEmpty() || part.indexOf(0)>=0) throw new Problem("没有读到正文，请检查书源或登录要求");
                 int length=part.getBytes(UTF_8).length;
-                bytes+=length+(page==1?0:1);
+                bytes+=length+(text.length()==0?0:1);
                 if(bytes>OnlineBook.MAX_CHAPTER) throw new Problem("正文超过单章 2 MiB 上限");
-                if(page>1) text.append('\n');
+                if(text.length()>0) text.append('\n');
                 art.append(parsed,response.url,bytes-length,length);
                 text.append(part);
-                next=link(response.url,field(parsed,"nextUrl"));
-                if(!next.isEmpty() && !next.equals(address) && book.index(next)>=0) break;
+                pages.follow(response.url,parsed);
             }
             rule(r.item.url);
             OnlineRequest.check();

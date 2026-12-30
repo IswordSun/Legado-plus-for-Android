@@ -431,12 +431,13 @@ final class ReaderThemePanel {
     }
 
     void importedFont(int index) {
+        boolean supplement=LocalFonts.isSupplement(LocalFonts.name(page,index));
         if(step!=Step.FONT) {
-            page.message("字体已导入，可在正文字体中选择");
+            if(!supplement) page.message("字体已导入，可在正文字体中选择");
             return;
         }
         if(fontList.findViewWithTag(index)==null) addFont(index);
-        chooseFont(index);
+        if(!supplement) chooseFont(index);
         View row=fontList.findViewWithTag(index);
         row.post(()->row.requestRectangleOnScreen(new android.graphics.Rect(0,0,row.getWidth(),row.getHeight()),true));
     }
@@ -476,6 +477,11 @@ final class ReaderThemePanel {
         row.setPadding(page.dp(10),page.dp(8),page.dp(10),page.dp(8));
         row.setMinimumHeight(page.dp(54));
         page.add(row,page.line(name,16,INK,false),0,AUTO,1);
+        if(LocalFonts.isSupplement(name)) {
+            row.addView(page.line("竖排补字",14,SUB,false),AUTO,AUTO);
+            fontList.addView(row,FULL,AUTO);
+            return;
+        }
         TextView example=page.line(narrow?"山水 Aa":"山水 Aa 123",18,GREEN,false);
         example.setTypeface(ReadingStyle.preset(0,id).face(page));
         row.addView(example,AUTO,AUTO);

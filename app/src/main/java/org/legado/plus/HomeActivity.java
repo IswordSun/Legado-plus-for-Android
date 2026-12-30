@@ -416,7 +416,7 @@ public final class HomeActivity extends Page implements ProgressPanel.Reader {
                 gap(head,18);
                 head.addView(button("返回主书架",true,()->{manager.reset();shelfChanged(true);}));
             } else if(!manager.selecting()) {
-                head.addView(label("导入手机里的书籍文件，或通过链接添加在线书。",15,SUB,false));
+                head.addView(label("从手机选书，用 Wi-Fi 传书，或通过链接添加在线书。",15,SUB,false));
                 gap(head,18);
                 head.addView(button("导入书籍",true,this::chooseImport));
             }
@@ -505,7 +505,7 @@ public final class HomeActivity extends Page implements ProgressPanel.Reader {
         if(fresh) name.setAutoSizeTextTypeUniformWithConfiguration(14,25,1,android.util.TypedValue.COMPLEX_UNIT_SP);
         copy.addView(name,FULL,AUTO);
         gap(copy,4);
-        String progress=fresh ? "从手机文件或链接导入" : (b.rich ? b.format.toUpperCase(Locale.ROOT) : "第 "+(b.chapter+1)+" 章")+"  ·  已读 "+b.percent+"%";
+        String progress=fresh ? "本地文件、Wi-Fi 传书或链接" : (b.rich ? b.format.toUpperCase(Locale.ROOT) : "第 "+(b.chapter+1)+" 章")+"  ·  已读 "+b.percent+"%";
         if(!fresh && (b.cloud || b.temporary)) progress="云端 · 点击继续阅读";
         boolean conflict=!fresh && b.cloudState==3;
         if(conflict) progress="多台设备的进度不同";
@@ -714,6 +714,10 @@ public final class HomeActivity extends Page implements ProgressPanel.Reader {
         tab=first=offset=0;
         refresh();
         message("已加入书架");
+    }
+
+    void wifiTransfer() {
+        if(active && !loading) startActivity(new Intent(this,WifiTransferActivity.class));
     }
 
     void pick() {
@@ -973,7 +977,8 @@ public final class HomeActivity extends Page implements ProgressPanel.Reader {
         ReadingStyle style=ReadingStyle.load(this);
         option("typography","阅读主题",LocalFonts.name(this,style.font())+" · "+style.size()+" sp",themes::open);
         option("read","词典与生词本","离线查词、导入词典和复习",()->startActivity(new Intent(this,WordsActivity.class)));
-        option("file","导入本地书","电子书和文档，共 9 种格式",this::pick);
+        option("file","导入本地书","从手机选择电子书或文档",this::pick);
+        option("wifi","Wi-Fi 传书","接收书籍、字体、词典和书源",this::wifiTransfer);
         heading("应用");
         option("refresh","在线升级","当前版本 "+AppUpdate.current(this),()->startActivity(new Intent(this,UpdateActivity.class)));
         option("info","关于开源阅读plus","开发者、上游项目和许可",()->AppCredits.about(this));

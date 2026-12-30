@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Build the same bounded parser as the Kindle reader, without its display,
-# network worker, image decoders or font renderer. No target binary is run.
+# network worker or font renderer. No target binary is run.
 set -euo pipefail
 if [[ $# != 3 ]]; then echo "Usage: $0 host|TRIPLE OUTDIR KINDLE_ROOT" >&2; exit 2; fi
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -55,6 +55,12 @@ Path(sys.argv[2]).with_name("document.c").write_text(doc.replace(hook, hook + ""
 PY
 flags=(-std=gnu11 -O2 -fPIC -fvisibility=hidden -ffunction-sections -fdata-sections -I"$src" -I"$src/core" -I"$src/core/chapter" -I"$tmp")
 if [[ $target != host ]]; then flags+=(-target "$target" -static); fi
+# Both the host tests and the app link this bounded image validator.
+if [[ ! -s "$out/libstb.a" || "$src/image.c" -nt "$out/libstb.a" || "$src/core/vendor/stb_image.h" -nt "$out/libstb.a" ]]; then
+    zig cc "${flags[@]}" -c "$src/image.c" -o "$tmp/image.o"
+    zig ar rcs "$tmp/libstb.a" "$tmp/image.o"
+    mv "$tmp/libstb.a" "$out/libstb.a"
+fi
 objects=()
 for file in "$tmp/document.c" "$src/core/protocol/json_util.c" "$src/epub_document.c" "$here/native.c"; do
     obj="$tmp/$(basename "$file" .c).o"

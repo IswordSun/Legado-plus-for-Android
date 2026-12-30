@@ -17,7 +17,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 final class DavAccount {
     private static final String KEY = "plus-dav-v1";
     final String url, user, id;
-    final boolean auto, library, annotations, stats, groups, sources, allowHttp;
+    final boolean auto, library, annotations, stats, groups, sources, fonts, dictionaries, allowHttp;
     private final SharedPreferences settings;
     final String sealed, iv;
 
@@ -37,9 +37,12 @@ final class DavAccount {
         stats = p.getBoolean("stats",id.isEmpty());
         groups = p.getBoolean("groups",id.isEmpty());
         sources = p.getBoolean("sources",false);
+        fonts = p.getBoolean("fonts",false);
+        dictionaries = p.getBoolean("dictionaries",false);
     }
     static synchronized void clear(Context c) { prefs(c).edit().clear().apply(); }
     static synchronized DavAccount get(Context c) { return new DavAccount(prefs(c)); }
+    boolean hasContent() { return library || annotations || stats || groups || sources || fonts || dictionaries; }
     boolean httpBlocked() { return url.startsWith("http://") && !allowHttp; }
     private boolean httpEnabled() {
         return url.startsWith("http://") && !id.isEmpty() && id.equals(settings.getString("id","")) &&
@@ -64,7 +67,8 @@ final class DavAccount {
         return generator.generateKey();
     }
 
-    static void save(Context c,String raw,String username,String password,boolean allowHttp,boolean auto,boolean library,boolean annotations,boolean stats,boolean groups,boolean sources) throws Exception {
+    static void save(Context c,String raw,String username,String password,boolean allowHttp,boolean auto,boolean library,boolean annotations,boolean stats,boolean groups,boolean sources,
+                     boolean fonts,boolean dictionaries) throws Exception {
         String url=DavEndpoint.normalize(raw,allowHttp), user=username.trim();
         if (user.isEmpty() || user.contains(":") || user.contains("\n") || user.contains("\r"))
             throw new IllegalArgumentException();
@@ -82,7 +86,8 @@ final class DavAccount {
             change.putString("url",url).putString("user",user).putString("id",id)
                     .putBoolean("allow_http",allowHttp && url.startsWith("http://"))
                     .putBoolean("auto",auto).putBoolean("library",library).putBoolean("annotations",annotations)
-                    .putBoolean("stats",stats).putBoolean("groups",groups).putBoolean("sources",sources).remove("status").apply();
+                    .putBoolean("stats",stats).putBoolean("groups",groups).putBoolean("sources",sources)
+                    .putBoolean("fonts",fonts).putBoolean("dictionaries",dictionaries).remove("status").apply();
         }
     }
     String authorization() throws Exception {

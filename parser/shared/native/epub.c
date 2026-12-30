@@ -300,6 +300,7 @@ static int load_document(kl_epub *epub, const kl_worker *worker, const char *htm
         return 0;
     }
     if (mark_soft_wraps(epub, html, length)) return -1;
+    epub->endnote_count = kl_epub_endnotes(doc, &epub->endnotes);
     if (doc->resource_count && kl_core_json_has(worker->reply, worker->length, "result.epubLinks")) {
         link_context batch = {.epub = epub};
         if (!kl_core_json_array_view(worker->reply, worker->length, "result.epubLinks", load_link, &batch) && epub->link_count) {
@@ -483,6 +484,7 @@ void kl_epub_close(kl_epub *epub) {
     free(epub->images);
     free(epub->headings);
     free(epub->soft_wraps);
+    free(epub->endnotes);
     kl_core_document_free(&epub->document);
     *epub = (kl_epub){0};
 }

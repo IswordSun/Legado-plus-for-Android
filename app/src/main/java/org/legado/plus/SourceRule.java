@@ -14,11 +14,14 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 final class SourceRule {
     private static final int MAX_RULES=16384;
     final Sources.Item item;
+    final boolean webAuthorization;
     final String key,version,file;
     final byte[] bytes;
     private final int start,end;
     private final Span header,linkPattern,search,review,login;
     private String coverHeader,coverVersion;
+    // Resolved only by an explicit login or online request, never on import.
+    volatile String scriptOrigin;
 
     private SourceRule(Sources.Item item,String file,byte[] bytes,int start,int end,Map<String,Span> fields) {
         this.item=item;
@@ -30,6 +33,8 @@ final class SourceRule {
         this.end=end;
         header=fields.get("header");
         login=fields.get("loginUrl");
+        Span auth=fields.get("loginWebAuth");
+        webAuthorization=auth!=null && bytes[auth.start]!='n';
         review=fields.get("ruleReview");
         linkPattern=fields.getOrDefault("bookUrlPattern",fields.get("ruleBookUrlPattern"));
         search=fields.getOrDefault("searchUrl",fields.get("ruleSearchUrl"));
@@ -61,6 +66,15 @@ final class SourceRule {
         String raw=new String(bytes,span.start,span.size(),UTF_8);
         return (String)new org.json.JSONTokener(raw).nextValue();
     }
+    // Index only the login kind. A long script is never truncated into a URL.
+    boolean formLogin() {
+        if(item.loginHost==null || login==null || bytes[login.start]=='n') return false;
+        String value=loginUrl();
+        return value.isEmpty()?login.size()>4096:
+                !(value.startsWith("https://") || value.startsWith("http://") ||
+                        value.startsWith("/") && !value.startsWith("//") || value.startsWith("./"));
+    }
+
     String loginUrl() {
         try { return linkField(login).trim(); }
         catch(JSONException ignored) { return ""; }
@@ -208,7 +222,10 @@ final class SourceRule {
                 case "ruleSearch": case "ruleExplore": case "ruleBookInfo":
                 case "ruleToc": case "ruleContent": case "ruleReview":
                     ruleObject(in,key); break;
-                case "bookUrlPattern": case "jsLib": case "concurrentRate": case "header":
+                case "jsLib":
+                    check(type==JsonToken.STRING || type==JsonToken.BEGIN_OBJECT || type==JsonToken.BEGIN_ARRAY);
+                    in.skipValue(); break;
+                case "bookUrlPattern": case "concurrentRate": case "header":
                 case "loginCheckJs": case "coverDecodeJs": case "exploreUrl": case "exploreScreen":
                 case "searchUrl": case "bookSourceComment": case "variableComment":
                 case "ruleBookUrlPattern": case "ruleFindUrl": case "ruleSearchUrl":

@@ -19,7 +19,14 @@ final class DavReplay {
             JSONObject job=new JSONObject(new String(Files.readAllBytes(request.toPath()),UTF_8));
             Files.delete(request.toPath());
             Context app=home.getApplicationContext();
-            new Thread(()->execute(app,job)).start();
+            if("columns".equals(job.optString("op"))) {
+                new Thread(()->{
+                    try {
+                        job.put("result",columns((Page)home,new Books(app),find(app,job.getString("id")),job));
+                        record(app,job,"columns",true);
+                    } catch(Exception e) { record(app,job,e.toString(),false); }
+                }).start();
+            } else new Thread(()->execute(app,job)).start();
         } catch(Exception e) { throw new IllegalStateException(e); }
     }
     private static void execute(Context c,JSONObject job) {
@@ -70,7 +77,22 @@ final class DavReplay {
             if(op.equals("connect")) {
                 Sync.configure(c,url,"reader","example",true,job.optBoolean("auto",true),job.optBoolean("library",true),
                         job.optBoolean("annotations",true),job.optBoolean("stats",true),
-                        job.optBoolean("groups",job.optBoolean("library",true)),job.optBoolean("sources",false),(b,s,ok)->record(c,job,s,ok));
+                        job.optBoolean("groups",job.optBoolean("library",true)),job.optBoolean("sources",false),
+                        job.optBoolean("fonts",false),job.optBoolean("dictionaries",false),(b,s,ok)->record(c,job,s,ok));
+                return;
+            }
+            if(op.equals("resources")) {
+                var account=DavAccount.get(c);
+                if(!url.equals(account.url)) throw new Exception("wrong lab account");
+                var sync=new ResourceSync(c,account);
+                for(ResourceSync.Kind k:ResourceSync.Kind.values()) {
+                    if(!job.getString("kind").equals(k.key)) continue;
+                    if(job.has("hash")) sync.download(k,job.getString("hash"));
+                    var items=new org.json.JSONArray();
+                    for(ResourceSync.Item item:sync.list(k)) items.put(item.json().put("id",item.id()).put("installed",item.installed()));
+                    job.put("result",items);
+                }
+                record(c,job,"resources",true);
                 return;
             }
             if(op.equals("offlineGroup") && DavAccount.get(c).id.isEmpty()) {
@@ -175,8 +197,15 @@ final class DavReplay {
             if(op.equals("find")) {
                 if(b==null || b.cloud) throw new IOException("missing local text");
                 var titles=store.chapters(b);
-                ReaderFind scan=new ReaderFind(c,b,titles,
-                        new ChapterStops(b.linearCount,store.navigation(b),b::logical));
+                var outline=new ChapterStops(b.linearCount,store.navigation(b),b::logical);
+                ReaderFind scan=new ReaderFind(c,b,titles,outline);
+                int section=job.optInt("section",-1);
+                JSONObject part=section<0?null:store.cachedPage(b,section);
+                if(section>=0 && part==null) throw new IOException("missing local section");
+                TxtPosition current=part==null?null:new TxtPosition(b.id,b.address(section),titles.get(section),
+                        part.getString("text"),b.rich,false);
+                var scope=current==null?null:ReaderFind.Section.at(section,current,outline,
+                        outline.resolve(section,current,part),job.optInt("offset",0));
                 String query=job.getString("query");
                 boolean pause=job.optBoolean("pause");
                 var main=new android.os.Handler(android.os.Looper.getMainLooper());
@@ -188,11 +217,11 @@ final class DavReplay {
                         else if(pause && scan.scanned>0 && paused==0) {
                             scan.stop();
                             paused=scan.scanned;
-                            main.post(()->scan.resume(this));
+                            main.post(()->scan.resume(current,part,this));
                         }
                     }
                 };
-                main.post(()->scan.start(query,observer));
+                main.post(()->scan.start(query,scope,current,part,observer));
                 if(!done.await(18,java.util.concurrent.TimeUnit.SECONDS)) {
                     main.post(scan::stop);
                     throw new IOException("scan timed out");
@@ -508,6 +537,134 @@ final class DavReplay {
             else Sync.now(c,(book,s,ok)->record(c,job,s,ok));
         } catch(Exception e) { record(c,job,e.toString(),false); }
     }
+    private static byte[] imageDigest(String path) throws Exception {
+        var digest=java.security.MessageDigest.getInstance("SHA-256");
+        try(var input=new FileInputStream(path)) {
+            byte[] buf=new byte[16384];
+            for(int size;(size=input.read(buf))!=-1;) digest.update(buf,0,size);
+        }
+        return digest.digest();
+    }
+
+    // Exercise the live window cuts and column layout. Return offsets and
+    // fingerprints only, keeping the publication inside the isolated app.
+    private static JSONArray columns(Page host,Books store,Book book,JSONObject job) throws Exception {
+        if(book==null || !book.rich || book.online!=null) throw new IOException("local book required");
+        int first=job.getInt("index"),limit=job.getInt("limit");
+        if(first<0 || limit>book.linearCount || limit<=first) throw new IOException("invalid range");
+        int width=job.optInt("width",840),height=job.optInt("height",1440);
+        var titles=store.chapters(book);
+        var outline=new ChapterStops(book.linearCount,store.navigation(book),book::logical);
+        var pager=new ReaderPageIndex();
+        var style=ReadingStyle.load(host);
+        var setup=new java.util.concurrent.FutureTask<>(()->pager.columns(host,book,width,height,style,false));
+        var media=new java.util.concurrent.FutureTask<>(()->new ReaderImages(host.label("",style.size(),Page.INK,false)));
+        host.runOnUiThread(setup);
+        host.runOnUiThread(media);
+        ReaderImages images=media.get();
+        JSONArray result=new JSONArray();
+        try {
+            var columns=setup.get();
+            var files=new java.util.HashMap<String,byte[]>();
+            for(int i=first;i<limit;i++) {
+                var doc=store.page(book,i,width,height,false);
+                String title=titles.get(i);
+                var p=new TxtPosition(book.id,book.address(i),title,doc.getString("text"),true,false);
+                var part=outline.resolve(i,p,doc);
+                StringBuilder stream=new StringBuilder();
+                JSONArray breaks=new JSONArray();
+                JSONArray opening=new JSONArray();
+                var turns=new java.util.BitSet();
+                android.graphics.Paint body=null;
+                var artwork=java.security.MessageDigest.getInstance("SHA-256");
+                int count=0,pictures=0,windows=0;
+                for(int at=0;at>=0;) {
+                    RichPage view=columns.page(p,doc,at,title,images,null,part,new OnlineArt.Image[0],true);
+                    var layout=columns.layout(view);
+                    if(body==null && job.optBoolean("checkGlyphs")) body=layout.getPaint();
+                    count+=ReaderViewport.columns(layout,width-2*style.inset(host,width)).pages();
+                    windows++;
+                    var text=view.content;
+                    int[] art=new int[text.length()];
+                    var spans=text.getSpans(0,text.length(),ReaderImages.Illustrated.class);
+                    java.util.Arrays.sort(spans,java.util.Comparator.comparingInt(text::getSpanStart));
+                    for(var image:spans) {
+                        String path=image.picture().path;
+                        if(!files.containsKey(path)) files.put(path,imageDigest(path));
+                        artwork.update(files.get(path));
+                        java.util.Arrays.fill(art,text.getSpanStart(image),text.getSpanEnd(image),pictures+1);
+                        pictures++;
+                    }
+                    int last=0;
+                    for(int line=0;line<layout.getLineCount();line++) {
+                        int start=layout.getLineStart(line),end=layout.getLineEnd(line);
+                        if(at==0 && line<4) opening.put(view.slice.raw(start));
+                        turns.set(stream.length());
+                        if(start!=last || end<start) throw new IOException("column gap");
+                        last=end;
+                        if(start<end && ("，。！？；：、」』）》〉〕】”’".indexOf(text.charAt(start))>=0 ||
+                                "「『（《〈〔【“‘".indexOf(text.charAt(end-1))>=0))
+                            breaks.put(view.slice.raw(start));
+                        for(int j=start;j<end;j++) {
+                            if(art[j]!=0) {
+                                if(j==0 || art[j-1]!=art[j]) stream.append('\ufffc');
+                            } else if(!Character.isWhitespace(text.charAt(j)) && !Character.isSpaceChar(text.charAt(j)))
+                                stream.append(text.charAt(j));
+                        }
+                    }
+                    if(last!=text.length()) throw new IOException("incomplete layout");
+                    int next=view.slice.next>=0?view.slice.next:view.sectionEnd;
+                    if(next>=0 && next<=at) throw new IOException("stalled window");
+                    at=next;
+                }
+                byte[] digest=java.security.MessageDigest.getInstance("SHA-256").digest(stream.toString().getBytes(UTF_8));
+                int pairs=0,splitPairs=0;
+                var corrections=java.util.regex.Pattern.compile(
+                        "\\([㐀-鿿\\ufffc]{1,6}\\)\\[[㐀-鿿\\ufffc]{1,6}\\]").matcher(stream);
+                while(corrections.find()) {
+                    pairs++;
+                    int edge=turns.nextSetBit(corrections.start()+1);
+                    if(edge>=0 && edge<corrections.end()) splitPairs++;
+                }
+                int titlesFound=0,splitTitles=0;
+                var works=java.util.regex.Pattern.compile("《[㐀-鿿〇○]{1,8}》|〈[㐀-鿿〇○]{1,8}〉").matcher(stream);
+                while(works.find()) {
+                    titlesFound++;
+                    int edge=turns.nextSetBit(works.start()+1);
+                    if(edge>=0 && edge<works.end()) splitTitles++;
+                }
+                JSONObject row=new JSONObject().put("index",i).put("pages",count).put("windows",windows)
+                        .put("document",p.document).put("sourceBytes",p.bytes(p.body.length()))
+                        .put("opening",opening).put("endnotes",doc.optJSONArray("endnotes"))
+                        .put("pairs",pairs).put("splitPairs",splitPairs)
+                        .put("workTitles",titlesFound).put("splitTitles",splitTitles)
+                        .put("artwork",android.util.Base64.encodeToString(artwork.digest(),android.util.Base64.NO_WRAP))
+                        .put("pictures",pictures).put("breaks",breaks).put("length",stream.codePointCount(0,stream.length()))
+                        .put("digest",android.util.Base64.encodeToString(digest,android.util.Base64.NO_WRAP));
+                if(job.optBoolean("checkGlosses")) {
+                    JSONArray edges=new JSONArray();
+                    int previous=0,offset=0;
+                    for(int bit=turns.nextSetBit(0);bit>=0;bit=turns.nextSetBit(bit+1)) {
+                        offset+=stream.codePointCount(previous,bit);
+                        edges.put(offset);
+                        previous=bit;
+                    }
+                    row.put("turns",edges);
+                }
+                if(body!=null) {
+                    JSONArray missing=new JSONArray();
+                    for(int cp:stream.codePoints().distinct().toArray()) {
+                        if(cp!=0xfffc && !LocalFonts.glyphPaint(body,cp).hasGlyph(new String(Character.toChars(cp))))
+                            missing.put(cp);
+                    }
+                    row.put("missing",missing);
+                }
+                result.put(row);
+            }
+        } finally { pager.close(); host.runOnUiThread(images::close); }
+        return result;
+    }
+
     private static Book find(Context c,String id) {
         for(Book b:CloudShelf.visible(c,new Books(c).list())) if(b.id.equals(id)) return b;
         return null;

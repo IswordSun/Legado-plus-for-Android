@@ -4,6 +4,13 @@ use serde_json::Value;
 use std::borrow::Cow;
 use std::sync::LazyLock;
 
+pub fn jsonpath_query(value: &Value, rule: &str) -> Vec<Value> {
+    jsonpath_rows(value, rule)
+        .into_iter()
+        .map(Cow::into_owned)
+        .collect()
+}
+
 // Only a rendered template needs owned data. Keep search and catalog rows
 // borrowed while the parsed response is alive, including large nested arrays.
 pub(super) fn jsonpath_rows<'a>(value: &'a Value, rule: &str) -> Vec<Cow<'a, Value>> {

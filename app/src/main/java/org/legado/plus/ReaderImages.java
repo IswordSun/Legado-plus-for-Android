@@ -44,7 +44,13 @@ final class ReaderImages {
         return true;
     }
 
-    ReaderImages(TextView view) {prose=view;}
+    private final int[] nightInk;
+    ReaderImages(TextView view) {
+        prose=view;
+        nightInk=Page.night?new int[256]:null;
+        if(nightInk!=null) for(int i=0;i<256;i++)
+            nightInk[i]=AppAppearance.mix(Page.INK,Page.PAPER,i/255f)&0xffffff;
+    }
     float density() {return prose.getResources().getDisplayMetrics().density;}
 
     interface Illustrated { Picture picture(); }
@@ -171,8 +177,18 @@ final class ReaderImages {
         cache.evictAll();
     }
 
+    private enum InkMode { ORIGINAL, STRIP, GLYPH }
+
+    private InkMode imageInk(JSONObject data,boolean vertical,boolean full) {
+        if(!vertical || full || nightInk==null) return InkMode.ORIGINAL;
+        if(data.optInt("glyphEm")>0) return InkMode.GLYPH;
+        int width=data.optInt("widthEm");
+        return width>0 && width<=4000?InkMode.STRIP:InkMode.ORIGINAL;
+    }
+
     final class Picture extends ReplacementSpan implements Illustrated {
-        private final String path;
+        final String path;
+        private final InkMode inkMode;
         private final int width,height,lineWidth,lineHeight,sample;
         private final long pixels;
         private final Bitmap.Config config;
@@ -183,19 +199,108 @@ final class ReaderImages {
         private volatile int requested;
         ReplacementSpan attached=this;
 
-        Picture(JSONObject data,int available,int maxHeight,boolean full,boolean inline) {
-            this(data.optString("file",""),available,maxHeight,full,inline);
+        // A file can occur both as a glyph and as an illustration. Never modify
+        // a shared cached image or run pixel conversion during draw.
+        private String key(int step,Bitmap.Config format) {
+            return path+"#"+step+"#"+format+"#"+inkMode;
+        }
+
+        private Bitmap readBitmap(int step) {
+            BitmapFactory.Options options=new BitmapFactory.Options();
+            options.inSampleSize=step;
+            options.inPreferredConfig=config;
+            options.inScaled=false;
+            options.inMutable=inkMode!=InkMode.ORIGINAL && pixels<=131072;
+            Bitmap image=BitmapFactory.decodeFile(path,options);
+            if(image==null || !options.inMutable || !image.isMutable()) return image;
+            int w=image.getWidth(),h=image.getHeight();
+            // In addition to em-sized glyphs, some titles use a transparent
+            // strip of calligraphy. Leave photos and ordinary plates alone.
+            if((long)w*h>131072 || (inkMode==InkMode.STRIP && (!image.hasAlpha() || h<3*w))) return image;
+            int[] colors=new int[w*h];
+            image.getPixels(colors,0,w,0,0,w,h);
+            int dark=0,clear=0,ink=0;
+            for(int i=0;i<colors.length;i++) {
+                int c=colors[i],alpha=c>>>24;
+                if(alpha<32) { clear++; continue; }
+                int r=(c>>16)&255,g=(c>>8)&255,b=c&255;
+                int gray=(77*r+150*g+29*b+128)>>8;
+                if(gray<160) ink++;
+                // Retain saturated ink such as a red artist's seal.
+                if(Math.max(r,Math.max(g,b))-Math.min(r,Math.min(g,b))>72) continue;
+                if(gray<128) dark++;
+                colors[i]=(alpha<<24)|nightInk[gray];
+            }
+            if(dark>0 && dark*3>=ink && (inkMode==InkMode.GLYPH || clear>=colors.length/5))
+                image.setPixels(colors,0,w,0,0,w,h);
+            return image;
+        }
+
+        // Called on the chapter worker only. Reuse the same bounded bitmap for
+        // repeated edition seals instead of repainting a placeholder per occurrence.
+        private boolean prepared;
+        void prepareGlyph(Set<String> preparedPaths) {
+            if(failed || closed || sample!=1 || pixels>96*96 ||
+                    (preparedPaths.size()>=24 && !preparedPaths.contains(path))) return;
+            preparedPaths.add(path);
+            String key=key(1,config);
+            resident=cache.get(key);
+            if(resident==null) {
+                try {
+                    resident=readBitmap(1);
+                    if(resident!=null) cache.put(key,resident);
+                } catch(OutOfMemoryError | RuntimeException ignored) { return; }
+            }
+            if(resident!=null) {
+                requested=1;
+                prepared=true;
+            }
+        }
+
+        private boolean vertical;
+        boolean columnGlyph;
+        Picture(JSONObject data,int available,int maxHeight,boolean full,boolean inline,boolean vertical,float em) {
+            this(data.optString("file",""),available,maxHeight,full,inline,vertical,
+                    vertical?Math.round(data.optInt("widthEm")*em/1000f):0,
+                    vertical?Math.round(data.optInt("heightEm")*em/1000f):0,
+                    imageInk(data,vertical,full));
+            columnGlyph=vertical && inline && data.optInt("glyphEm")>0 &&
+                    lineWidth<=em*1.6f && lineHeight<=em*1.6f;
         }
 
         Picture(String name,int available,int maxHeight,boolean full,boolean inline) {
+            this(name,available,maxHeight,full,inline,false,0,0,InkMode.ORIGINAL);
+        }
+
+        private Picture(String name,int available,int maxHeight,boolean full,boolean inline,boolean rotate,
+                        int requestedWidth,int requestedHeight,InkMode inkMode) {
+            vertical=rotate;
+            this.inkMode=inkMode;
             path=privatePath(name);
-            BitmapFactory.Options info=new BitmapFactory.Options();
-            info.inJustDecodeBounds=true;
-            if(!path.isEmpty()) BitmapFactory.decodeFile(path,info);
-            failed=info.outWidth<=0 || info.outHeight<=0;
-            int w=failed?3:info.outWidth,h=failed?2:info.outHeight;
+            // Repeated seals are measured both for pagination and display.
+            // Only a full-resolution decode has the original dimensions.
+            Bitmap original=rotate && inline?cache.get(key(1,Bitmap.Config.RGB_565)):null;
+            int w,h;
+            if(original!=null) {
+                w=original.getWidth();
+                h=original.getHeight();
+            } else {
+                BitmapFactory.Options info=new BitmapFactory.Options();
+                info.inJustDecodeBounds=true;
+                if(!path.isEmpty()) BitmapFactory.decodeFile(path,info);
+                failed=info.outWidth<=0 || info.outHeight<=0;
+                w=failed?3:info.outWidth;
+                h=failed?2:info.outHeight;
+            }
+            // Measure the requested physical axes before rotating the layout.
+            // An unspecified dimension follows the original aspect ratio.
+            double requested=Double.POSITIVE_INFINITY;
+            if(requestedWidth>0) requested=requestedWidth/(double)w;
+            if(requestedHeight>0) requested=Math.min(requested,requestedHeight/(double)h);
+            if(rotate) { int originalWidth=w;w=h;h=originalWidth; }
             double ratio=Math.min(available/(double)w,maxHeight/(double)h);
-            if(inline) ratio=Math.min(1,ratio);
+            if(requestedWidth>0 || requestedHeight>0) ratio=Math.min(requested,ratio);
+            else if(inline) ratio=Math.min(1,ratio);
             width=Math.max(1,(int)Math.round(w*ratio));
             height=Math.max(1,(int)Math.round(h*ratio));
             lineWidth=inline?width:available;
@@ -223,11 +328,24 @@ final class ReaderImages {
         @Override public void draw(Canvas canvas,CharSequence text,int start,int end,float x,int top,
                                    int y,int bottom,Paint style) {
             int left=Math.round(x)+(lineWidth-width)/2,up=y-lineHeight+(lineHeight-height)/2;
+            if(columnGlyph) {
+                // The canvas turns the baseline into the right-to-left column axis.
+                // Use the same centre as a vertical text cell, even for narrow seals.
+                up=y+Math.round((style.ascent()+style.descent()-height)/2f);
+                if(bottom-top>=height) up=Math.max(top,Math.min(up,bottom-height));
+            }
             bounds.set(left,up,left+width,up+height);
             if(canvas.quickReject(left,up,left+width,up+height,Canvas.EdgeType.AA)) return;
             Bitmap bitmap=resident;
             if(bitmap!=null) {
-                canvas.drawBitmap(bitmap,null,bounds,paint);
+                if(vertical) {
+                    int save=canvas.save();
+                    float cx=bounds.exactCenterX(),cy=bounds.exactCenterY();
+                    canvas.rotate(-90,cx,cy);
+                    canvas.drawBitmap(bitmap,null,new android.graphics.RectF(
+                            cx-height/2f,cy-width/2f,cx+height/2f,cy+width/2f),paint);
+                    canvas.restoreToCount(save);
+                } else canvas.drawBitmap(bitmap,null,bounds,paint);
                 return;
             }
             paint.setColor(Page.SOFT);
@@ -241,11 +359,13 @@ final class ReaderImages {
         }
 
         private void release() {
+            if(prepared) return;
             requested=0;
             resident=null;
         }
 
         private void request(long limit) {
+            if(prepared) return;
             int step=sample;
             long count=pixels;
             while(count>limit && step<32768) {
@@ -260,15 +380,11 @@ final class ReaderImages {
 
         private void decode(int step) {
             if(closed || requested!=step) return;
-            String key=path+"#"+step+"#"+config;
+            String key=key(step,config);
             Bitmap result=cache.get(key);
             if(result==null) {
-                BitmapFactory.Options options=new BitmapFactory.Options();
-                options.inSampleSize=step;
-                options.inScaled=false;
-                options.inPreferredConfig=config;
                 try {
-                    Bitmap image=BitmapFactory.decodeFile(path,options);
+                    Bitmap image=readBitmap(step);
                     if(!closed && requested==step && image!=null && image.getAllocationByteCount()<=budget/2) {
                         cache.put(key,image);
                         result=image;

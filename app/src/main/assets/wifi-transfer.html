@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Wi-Fi 传书 · 开源阅读plus</title>
+<style>
+*{box-sizing:border-box}
+:root{--bg:#f8f8f4;--paper:#fff;--ink:#192f29;--muted:#5a7169;--line:#dce5df;--soft:#edf5ef;--green:#115646;--on:#fff;--error:#ac4132}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.65 system-ui,"PingFang SC","Microsoft Yahei",sans-serif}
+main{max-width:738px;padding:28px 24px 56px;margin:auto}
+header,.line{display:flex;align-items:center;gap:12px}
+header{border-bottom:1px solid var(--line);padding:0 0 22px}
+header svg{width:38px;height:38px;border-radius:10px}
+header strong{font-size:19px;letter-spacing:.4px}
+header small{margin-left:auto;color:var(--muted)}
+h1,h2,p{margin:0}
+h1{font-size:clamp(28px,6vw,36px);margin:32px 0 6px}
+h2{font-size:20px}
+p,small{color:var(--muted)}
+p{font-size:14px}
+[hidden]{display:none!important}
+button,input{font:inherit;color:inherit}
+button{border:none;border-radius:12px;min-height:44px;padding:8px 19px;cursor:pointer;font-weight:600;background:var(--green);color:var(--on)}
+button:disabled{opacity:.5;cursor:wait}
+button:focus-visible,input:focus-visible{outline:3px solid var(--green);outline-offset:3px}
+.plain{background:transparent;color:var(--green);padding:4px 0 4px 12px;margin-left:auto;font-size:14px}
+#auth{max-width:420px;background:var(--paper);border:1px solid var(--line);border-radius:24px;margin:36px auto;padding:32px}
+label{display:block;font-weight:650}
+#pin{display:block;text-align:center;font-size:30px;line-height:1.9;font-weight:600;letter-spacing:.38em;padding-left:.38em;width:100%;background:var(--bg);border:1px solid var(--line);border-radius:12px;margin:14px 0 20px}
+#pin::placeholder{color:var(--muted);opacity:.65}
+#auth button{width:100%}
+.error{color:var(--error)}
+#warning:not(:empty){margin:12px 0 0}
+#tabs{display:flex;gap:6px;background:var(--soft);padding:5px;border-radius:16px;margin-top:24px}
+#tabs button{flex:1;padding:8px 2px;color:var(--muted);background:transparent}
+#tabs [aria-pressed=true]{background:var(--paper);color:var(--green);box-shadow:0 1px 4px #123d291a}
+#drop{border:1.5px dashed #87aa98;border-radius:22px;padding:34px 18px;background:var(--paper);text-align:center;margin:18px 0 12px}
+#drop.over{background:var(--soft);border-color:var(--green)}
+#drop svg{width:40px;height:40px;color:var(--green);display:block;margin:0 auto 12px}
+#drop p{max-width:430px;margin:6px auto 18px}
+#list{margin-top:26px}
+#list h2{font-size:17px}
+article{padding:14px 0;border-top:1px solid var(--line)}
+article strong{overflow-wrap:anywhere}
+article span{font-size:13px;color:var(--muted);margin-left:auto;white-space:nowrap}
+article p{overflow-wrap:anywhere;color:var(--green)}
+progress{width:100%;height:8px;accent-color:var(--green)}
+footer{text-align:center;font-size:13px;color:var(--muted);margin-top:32px}
+@media(max-width:480px){main{padding:18px 18px 30px}#auth{padding:22px}header small{font-size:12px}}
+@media(prefers-color-scheme:dark){:root{--bg:#121d1a;--paper:#1a2b25;--ink:#eaf3ee;--muted:#b4c8be;--line:#354a42;--soft:#243b33;--green:#9edbc5;--on:#122c22;--error:#ffb0a4}}
+</style>
+<main>
+<header><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 136 136" width="512" height="512">
+  <title>Legado plus</title>
+  <rect width="136" height="136" fill="#115646"/>
+  <path transform="translate(18 18)" fill="#FFFFFF" fill-rule="evenodd" d="M0,19 C0,13 6,11 16,11 C29,11 48.4,17 48.4,24 L48.4,81 Q48.4,86 49.6,89 C38,77 21,74 6,77 C2,77.8 0,75 0,71 Z M51.6,24 C51.6,17 71,11 84,11 C94,11 100,13 100,19 L100,71 C100,75 97.5,78 93,77 C77,74.5 61,78 50.4,89 Q51.6,86 51.6,81 Z M74,23 Q72,23 72,25 L72,32 L64,32 Q62,32 62,34 L62,38 Q62,40 64,40 L72,40 L72,48 Q72,50 74,50 L78,50 Q80,50 80,48 L80,40 L88,40 Q90,40 90,38 L90,34 Q90,32 88,32 L80,32 L80,25 Q80,23 78,23 Z M53,81 C62,54 85,67 97,50 C96,67 92,70 82,71 C67,72 59,75 53,81 Z"/>
+</svg><strong>开源阅读plus</strong><small id="state">等待连接</small></header>
+<h1>Wi-Fi 传书</h1>
+<p id="intro">请保持手机的「Wi-Fi 传书」页面打开，确保两台设备连接同一个 Wi-Fi。</p>
+<form id="auth" autocomplete="off">
+<label for="pin">输入手机上显示的 6 位访问码</label>
+<input id="pin" inputmode="numeric" pattern="[0-9]{6}" required maxlength="6" placeholder="000000" autocomplete="off" autofocus>
+<button id="connect">连接手机</button>
+<p role="alert" class="error" id="warning"></p>
+</form>
+<section id="panel" hidden>
+<div id="tabs" role="group" aria-label="接收类型">
+<button data-kind="books" aria-pressed="true">书籍</button>
+<button data-kind="fonts" aria-pressed="false">字体</button>
+<button data-kind="dictionary" aria-pressed="false">词典</button>
+<button data-kind="sources" aria-pressed="false">书源</button>
+</div>
+<div id="drop">
+<svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21V4m-7 7 7-7 7 7M4 19v6q0 3 3 3h18q3 0 3-3v-6"/></svg>
+<h2 id="title"></h2>
+<p id="formats"></p>
+<input type="file" id="files" multiple hidden>
+<button id="select"></button>
+</div>
+<p id="tip"></p>
+<section id="list" hidden>
+<div class="line"><h2>传输记录</h2><button class="plain" id="clear">清除已完成</button></div>
+<div id="rows" aria-live="polite"></div>
+</section>
+</section>
+<footer>文件通过当前局域网发送 · 传输完成前请勿关闭网页</footer>
+</main>
+<script>
+'use strict';
+const byId=id=>document.getElementById(id);
+const kinds={
+ books:['书籍','.txt,.epub,.mobi,.azw3,.pdf,.cbz,.fb2,.fbz,.html,.htm,.docx,.rtf,.fb2.zip',
+ '支持 TXT、EPUB、MOBI、AZW3、PDF、CBZ、FB2、FBZ、HTML、DOCX、RTF，可多选。','传完自动加入手机书架。传 TXT 格式词典时，请先切到「词典」。'],
+ fonts:['字体','.ttf,.otf,.ttc','支持 TTF、OTF、TTC，每个文件不超过 64 MiB。','在手机「我的 → 阅读主题」或阅读页「排版」中选择字体。'],
+ sources:['书源','.json','选择不超过 16 MiB 的书源 JSON 文件，支持单个书源和书源数组。','发送后请在手机上确认。仅导入可信书源，请勿发送账号、密码或 Cookie。'],
+ dictionary:['词典','.tsv,.tab,.txt,.u8,.ifo,.idx,.gz,.dict,.dz,.syn','支持 UTF-8 文本词典和 StarDict。请一次选齐同名的 .ifo、.idx 或 .idx.gz、.dict 或 .dict.dz，有 .syn 也一起选。','请到「我的 → 词典与生词本」查看。已有的同名词典不会被覆盖。']
+};
+let category='books',pin='',active=false;
+const queue=[];
+function choose(kind){
+ category=kind;
+ const [name,accept,formats,tip]=kinds[kind];
+ document.querySelectorAll('[data-kind]').forEach(el=>el.setAttribute('aria-pressed',String(el.dataset.kind===kind)));
+ byId('title').textContent='拖放'+name+'文件到这里';
+ byId('select').textContent='选择'+name+'并发送';
+ byId('formats').textContent=formats;
+ byId('tip').textContent=tip;
+ byId('files').accept=accept;
+}
+function request(route,code,files,progress){
+ return new Promise(resolve=>{
+  const xhr=new XMLHttpRequest();
+  xhr.open('POST','/'+route);
+  // Slow transfers can run for as long as progress is reported. Once the
+  // bytes are sent, leave time for the phone to index a large publication.
+  let alarm;
+  function watchdog(ms){clearTimeout(alarm);alarm=setTimeout(()=>xhr.abort(),ms)}
+  xhr.onloadend=()=>clearTimeout(alarm);
+  xhr.setRequestHeader('X-Plus-Code',code);
+  if(files){
+   xhr.setRequestHeader('X-Plus-Files',files.map(f=>encodeURIComponent(f.name)+':'+f.size).join(','));
+   watchdog(45000);
+   xhr.upload.onprogress=e=>{
+    watchdog(45000);
+    if(e.lengthComputable)progress(Math.floor(e.loaded*100/e.total));
+   };
+   xhr.upload.onload=()=>watchdog(15*60*1000);
+  }else xhr.timeout=10000;
+  xhr.onload=()=>resolve({ok:xhr.status===200,text:xhr.responseText,status:xhr.status});
+  xhr.onerror=xhr.ontimeout=xhr.onabort=()=>resolve({ok:false,text:'连接中断，请检查手机接收页和 Wi-Fi 后重试'});
+  try{ xhr.send(files?new Blob(files,{type:'application/octet-stream'}):null) }
+  catch(error){clearTimeout(alarm);throw error}
+ });
+}
+function login(text){
+ pin='';
+ byId('auth').hidden=false;
+ byId('panel').hidden=true;
+ byId('warning').textContent=text;
+ byId('state').textContent='等待连接';
+ byId('pin').focus();
+}
+byId('auth').onsubmit=async e=>{
+ e.preventDefault();
+ const code=byId('pin').value;
+ byId('connect').disabled=true;
+ const response=await request('connect',code).catch(()=>({ok:false,text:'连接失败，请重新打开传书网址'}));
+ byId('connect').disabled=false;
+ if(!response.ok){login(response.text);byId('pin').select();return}
+ pin=code;
+ byId('pin').value='';
+ byId('state').textContent='已连接';
+ byId('auth').hidden=true;
+ byId('panel').hidden=false;
+ pump();
+};
+function add(files){
+ const groups=new Map();
+ for(const f of files){
+  const star=category==='dictionary' && /\.(ifo|idx(\.gz)?|dict(\.dz)?|syn)$/i.test(f.name);
+  const key=star?f.name.replace(/\.(ifo|idx(\.gz)?|dict(\.dz)?|syn)$/i,''):f;
+  if(!groups.has(key))groups.set(key,[]);
+  groups.get(key).push(f);
+ }
+ for(const batch of groups.values()){
+  const row=document.createElement('article');
+  row.innerHTML='<div class="line"><strong></strong><span></span></div><progress max="100" value="0"></progress><div class="line"><p></p><button class="plain" hidden>重试</button></div>';
+  row.querySelector('strong').textContent=batch.map(f=>f.name).join('、');
+  row.querySelector('span').textContent=kinds[category][0];
+  const job={kind:category,files:batch,row};
+  const retry=row.querySelector('button');
+  retry.onclick=()=>{retry.hidden=true;queue.push(job);pump()};
+  row.querySelector('p').textContent='等待发送';
+  byId('rows').appendChild(row);
+  byId('list').hidden=false;
+  queue.push(job);
+ }
+ pump();
+}
+async function pump(){
+ if(active||!pin)return;
+ active=true;
+ while(queue.length){
+  const {kind,files,row}=queue.shift();
+  const msg=row.querySelector('p'),bar=row.querySelector('progress'),retry=row.querySelector('button');
+  bar.value=0;bar.hidden=false;
+  msg.className='';msg.textContent='正在发送…';
+  let response;
+  try{
+   response=await request(kind,pin,files,n=>{
+    bar.value=n;msg.textContent=n>=100?(kind==='sources'?'请在手机上确认，2 分钟内有效…':'手机正在导入…'):'正在发送 '+n+'%';
+   });
+  }catch(e){response={ok:false,text:'文件无法发送，请检查文件后重新选择'}}
+  bar.hidden=true;msg.textContent=response.text;
+  if(response.ok){row.dataset.done='yes';retry.onclick=null}
+  else{
+   msg.className='error';retry.hidden=false;
+   if(response.status===403||response.status===429){login(response.text);break}
+  }
+ }
+ active=false;
+}
+document.querySelectorAll('[data-kind]').forEach(b=>b.onclick=()=>choose(b.dataset.kind));
+byId('select').onclick=()=>byId('files').click();
+byId('files').onchange=e=>{add(e.target.files);e.target.value=''};
+byId('clear').onclick=()=>{
+ byId('rows').querySelectorAll('[data-done]').forEach(r=>r.remove());
+ byId('list').hidden=!byId('rows').childElementCount;
+};
+const drop=byId('drop');
+drop.ondragover=e=>{e.preventDefault();drop.classList.add('over')};
+drop.ondragleave=()=>drop.classList.remove('over');
+drop.ondrop=e=>{e.preventDefault();drop.classList.remove('over');add(e.dataTransfer.files)};
+window.addEventListener('dragover',e=>e.preventDefault());
+window.addEventListener('drop',e=>e.preventDefault());
+choose(category);
+</script>
+</html>

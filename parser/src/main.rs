@@ -17,6 +17,9 @@ mod dictionary;
 mod folio;
 mod fonts;
 mod layout;
+mod kindle_java_regex {
+    include!(concat!(env!("KINDLE_ROOT"), "/engine/java_regex.rs"));
+}
 mod online;
 mod search;
 
