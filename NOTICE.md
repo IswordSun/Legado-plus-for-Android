@@ -11,13 +11,13 @@
 
 | LegadoBox 源文件 | 本项目对应实现 | 改动 |
 | --- | --- | --- |
-| [TxtReader.java](https://github.com/jun3chou/LegadoBox/blob/1329457408f465cf47e902b865597560237d4f5d/android-app/app/src/main/java/cn/legadobox/companion/reader/TxtReader.java) | [TxtIndex.java](app/src/main/java/org/legado/plus/TxtIndex.java) | 早期 TXT 导入参考了编码判断和分章逻辑，现按 Kindle 端的章节边界和位置规则建立索引。 |
-| [LanDiscoveryEngine.java](https://github.com/jun3chou/LegadoBox/blob/1329457408f465cf47e902b865597560237d4f5d/android-app/app/src/main/java/cn/legadobox/companion/net/LanDiscoveryEngine.java) | [BoxDiscovery.java](app/src/main/java/org/legado/plus/BoxDiscovery.java) | 改写局域网服务发现，仅显示候选设备，不自动连接或保存地址。 |
-| [QrScanActivity.java](https://github.com/jun3chou/LegadoBox/blob/1329457408f465cf47e902b865597560237d4f5d/android-app/app/src/main/java/cn/legadobox/companion/QrScanActivity.java) | [BoxScanActivity.java](app/src/main/java/org/legado/plus/BoxScanActivity.java) | 适配扫码页面、地址校验、权限和返回流程，扫码后先确认设备地址。 |
+| [TxtReader.java](https://github.com/jun3chou/LegadoBox/blob/1329457408f465cf47e902b865597560237d4f5d/android-app/app/src/main/java/cn/legadobox/companion/reader/TxtReader.java) | [TxtIndex.java](app/src/main/features/layout/org/legado/plus/TxtIndex.java) | 早期 TXT 导入参考了编码判断和分章逻辑，现按 Kindle 端的章节边界和位置规则建立索引。 |
+| [LanDiscoveryEngine.java](https://github.com/jun3chou/LegadoBox/blob/1329457408f465cf47e902b865597560237d4f5d/android-app/app/src/main/java/cn/legadobox/companion/net/LanDiscoveryEngine.java) | [BoxDiscovery.java](app/src/main/features/kindle/org/legado/plus/BoxDiscovery.java) | 改写局域网服务发现，仅显示候选设备，不自动连接或保存地址。 |
+| [QrScanActivity.java](https://github.com/jun3chou/LegadoBox/blob/1329457408f465cf47e902b865597560237d4f5d/android-app/app/src/main/java/cn/legadobox/companion/QrScanActivity.java) | [BoxScanActivity.java](app/src/main/features/kindle/org/legado/plus/BoxScanActivity.java) | 适配扫码页面、地址校验、权限和返回流程，扫码后先确认设备地址。 |
 
-本项目另行实现了首页与导航、书架、阅读存储、书源助手集成和 WebDAV 同步。安卓端的 [阅读工具](app/src/main/java/org/legado/plus/BoxReadingActivity.java) 通过 [原版工具箱协议](https://github.com/jun3chou/LegadoBox/tree/1329457408f465cf47e902b865597560237d4f5d/kindle-server) 连接 Kindle。工具箱服务由用户单独运行。未引入 LegadoBox 的 SSH、蓝牙和系统管理功能。
+本项目另行实现了首页与导航、书架、阅读存储、书源助手集成和 WebDAV 同步。安卓端的 [阅读工具](app/src/main/features/kindle/org/legado/plus/BoxReadingActivity.java) 通过 [原版工具箱协议](https://github.com/jun3chou/LegadoBox/tree/1329457408f465cf47e902b865597560237d4f5d/kindle-server) 连接 Kindle。工具箱服务由用户单独运行。未引入 LegadoBox 的 SSH、蓝牙和系统管理功能。
 
-「发现」中的 [站点搜索](app/src/main/java/org/legado/plus/CatalogActivity.java) 和 [下载导入](app/src/main/java/org/legado/plus/CatalogDownload.java) 参考了 Hide On Bed 的 LegadoBox [Z-Library](https://github.com/jun3chou/LegadoBox/blob/1329457408f465cf47e902b865597560237d4f5d/kindle-server/zlib_client.go) 和 [Kmoe](https://github.com/jun3chou/LegadoBox/blob/1329457408f465cf47e902b865597560237d4f5d/kindle-server/kmoe_client.go) 的功能和分卷流程。安卓端通过独立 WebView 访问用户指定的网站，使用本机阅读器导入文件，不依赖上游 Go 服务。
+「发现」中的 [站点搜索](app/src/main/features/catalog/org/legado/plus/CatalogActivity.java) 和 [下载导入](app/src/main/features/catalog/org/legado/plus/CatalogDownload.java) 参考了 Hide On Bed 的 LegadoBox [Z-Library](https://github.com/jun3chou/LegadoBox/blob/1329457408f465cf47e902b865597560237d4f5d/kindle-server/zlib_client.go) 和 [Kmoe](https://github.com/jun3chou/LegadoBox/blob/1329457408f465cf47e902b865597560237d4f5d/kindle-server/kmoe_client.go) 的功能和分卷流程。安卓端通过独立 WebView 访问用户指定的网站，使用本机阅读器导入文件，不依赖上游 Go 服务。
 
 ## 其他组件
 

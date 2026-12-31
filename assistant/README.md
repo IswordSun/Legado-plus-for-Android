@@ -55,13 +55,15 @@
 
 ## 开发验证
 
+[主源码](src/main/java/org/legado/companion/)和[资源](src/main/res/)同时供安卓主应用和独立助手使用。Gradle 模块使用[库清单](src/main/AndroidManifest.xml)，独立 SDK 构建使用[应用清单](src/standalone/AndroidManifest.xml)。[主机测试](src/test/java/org/legado/companion/)与[联测专用代码](src/lab/java/org/legado/companion/)分开存放。
+
 在仓库根目录运行，需 JDK 21、Android SDK 35、Build Tools 35.0.0、OpenSSL、zip。设置 `ANDROID_HOME` 和 `JAVA_HOME`。只使用 Android 平台 API 和 ZXing Core 3.5.3（Apache-2.0），脚本核对依赖的 SHA-256。最低 API 26，在 API 35 模拟器验证。
 
 ```sh
-bash assistant/check.sh
-bash assistant/check.sh --lab
+bash scripts/check.sh
+bash scripts/check.sh --lab
 ```
 
-第一条编译正式路径并运行扫码与地址检查。传入 `main` 和额外的测试 PGM 文件可验证 Kindle 模拟器的配对画面。第二条专用于模拟器，临时 APK 和测试证书在 `.build/android-companion/lab/`。测试版只连回环地址，使用独立的虚构站点和受限 WebView。正式路径不编译 `lab/` 下的类，也不包含测试证书。不要把测试版安装到真机。
+第一条编译正式路径并运行扫码与地址检查。传入 `main` 和额外的测试 PGM 文件可验证 Kindle 模拟器的配对画面。第二条专用于模拟器，临时 APK 和测试证书在 `.build/android-companion/lab/`。测试版只连回环地址，使用独立的虚构站点和受限 WebView。正式路径不编译 `src/lab/` 下的类，也不包含测试证书。不要把测试版安装到真机。
 
-联测细节见[跨设备联测](../DEVELOPMENT.md#跨设备联测)。
+原有 `assistant/check.sh` 入口仍可使用。联测细节见[跨设备联测](../docs/development/testing.md#跨设备联测)。

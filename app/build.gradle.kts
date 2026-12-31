@@ -3,7 +3,11 @@ plugins { id("com.android.application") }
 android {
     namespace = "org.legado.plus"
     compileSdk = 35
-    sourceSets.getByName("main").java.srcDir(rootProject.file("main"))
+    // Features share the existing Java package. Keep package-private APIs internal.
+    val features = file("src/main/features").listFiles().orEmpty()
+        .filter { it.isDirectory && !it.name.startsWith(".") }
+        .sortedBy { it.name }
+    sourceSets.getByName("main").java.srcDirs(features)
     sourceSets.getByName("main").jniLibs.srcDir(rootProject.file(".build/parser/jniLibs"))
     packaging.jniLibs {
         useLegacyPackaging = true
