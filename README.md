@@ -1,49 +1,50 @@
-<img src="artwork/icon-96.png" width="56" alt="Legado plus">
+# <img src="artwork/icon-96.png" width="34" align="absmiddle" alt=""> 开源阅读plus
 
-# 开源阅读plus · Legado plus for Android
+**Legado plus for Android** · 在手机上读本地书、搜书和下载连载，也能与 [Kindle](https://github.com/IswordSun/Legado-plus-for-Kindle) 同步书架和进度。
 
-**上游项目** [LegadoBox](https://github.com/jun3chou/LegadoBox)　**原作者** [Hide On Bed（@jun3chou）](https://github.com/jun3chou)
+**[下载 v0.1.5 APK](https://github.com/IswordSun/Legado-plus-for-Android/releases/download/v0.1.5/Legado-plus-for-Android-v0.1.5-arm64-v8a.apk)** · Android 8+ ARM64 · [更新说明](CHANGELOG-0.1.5.md)
 
-感谢原作者和 LegadoBox 的贡献者。本项目沿用了上游安卓端的部分 TXT 导入、局域网发现与扫码实现，由 [Isword先生](https://github.com/IswordSun) 独立维护。[来源与修改说明](NOTICE.md)
+基于 [LegadoBox](https://github.com/jun3chou/LegadoBox) 开发，由 [Isword先生](https://github.com/IswordSun) 独立维护。感谢原作者 **[Hide On Bed（@jun3chou）](https://github.com/jun3chou)** 和上游贡献者。[来源与修改说明](NOTICE.md)
 
-在手机上读书，换到 [Kindle](https://github.com/IswordSun/Legado-plus-for-Kindle) 接着读。
+> **WebDAV 升级提醒**　先在旧版同步并备份，再升级所有设备。Kindle v0.7.6 和安卓 v0.1.5 起使用新目录。[迁移步骤](#跨设备续读)
 
-[下载安卓版](https://github.com/IswordSun/Legado-plus-for-Android/releases/latest) · [更新说明](CHANGELOG-0.1.5.md) · Android 8.0 及以上的 ARM64 手机。已安装的用户可在「我的 → 在线升级」更新。
+| 书架分组 | 中文排版 | 主题配色 |
+| :---: | :---: | :---: |
+| [<img src="docs/screenshots/shelf.png" width="268" alt="书架上的置顶分组、书籍封面和继续阅读入口">](docs/screenshots/shelf.png) | [<img src="docs/screenshots/reader.png" width="268" alt="横排正文两端对齐，保留段首缩进和段末短行">](docs/screenshots/reader.png) | [<img src="docs/screenshots/appearance.png" width="268" alt="在外观中预览森系、海盐、琥珀和紫藤四种配色">](docs/screenshots/appearance.png) |
 
-使用 WebDAV 的读者请先完成同步并备份，再将手机和 Kindle 分别升级到安卓 0.1.5 和 Kindle 0.7.6 或更新版本。[查看迁移说明](CHANGELOG-0.1.5.md#跨设备同步)
+<details>
+<summary>更多截图 · 插图与脚注、离线查词、阅读笔记</summary>
 
-- **本地阅读**　支持无加密的 TXT、EPUB、MOBI、AZW3、FB2、FBZ、HTML、DOCX、RTF、PDF 和 CBZ。支持竖排 EPUB、脚注、插图和固定版式跨页阅读。
-- **PDF 和漫画**　点阅读菜单里的「页面」可跳页、适合宽度或裁剪白边。PDF 支持分级目录。有文字层的 PDF 还可以离线查找，点结果即可在原页看到高亮。CBZ 按文件名自然排序。
-- **翻页与滚动**　轻点正文中央唤出菜单，在「设备」切换左右翻页和滚动阅读，可单独设置翻页动画和音量键翻页。
-- **阅读主题**　在正文底部点「排版」，可预览经典、紧凑、大字三种排版，调节字体、间距和页边距，并保存三套自定义主题。
-- **外观**　在「我的 → 外观」选择浅色、深色或跟随系统，搭配森系、海盐、琥珀、紫藤四种配色。阅读时可在「设备」中单独调节色温。
-- **全书查找**　点阅读页的放大镜，或长按文字选「查全书」。可逐处查看结果，再回到原来的段落。在线书只查本机已缓存的正文。
-- **离线查词**　长按正文选「查词」，保存释义、原句和书名。在「我的 → 词典与生词本」可导入自己的词典、关闭自动收录或翻卡复习。[词典格式与用法](DEVELOPMENT.md#离线词典与生词本)
-- **阅读笔记**　按书签、划线或笔记查找摘录，点开可编辑或跳回原文。支持将本书全部记录或筛选结果导出为 Markdown、TXT。
-- **书架管理**　按书名或作者查找，按书籍类型和阅读状态筛选，再多选建组。支持分组置顶、换封面、封面和列表视图。
-- **图书详情**　长按一本书，查看简介、书源、阅读位置和离线状态。可单独设置是否参与整架刷新。
-- **Kindle 阅读工具**　在 Kindle 上启动 [LegadoBox](https://github.com/jun3chou/LegadoBox)，两端连接同一个可信 Wi-Fi。点底部「Kindle」，扫描工具箱二维码，或查找附近的设备、输入地址后按提示输入 4 位验证码。局域网直连采用 HTTP，可切换已配对设备。
-- **传书和遥控**　从手机书架或文件选择原书发送，也可以[把已下载的连载整理成 EPUB 或 TXT](DEVELOPMENT.md#把已下载的连载带到-kindle)。点「设备书架」可下载有原文件和校验信息的书。打开「遥控翻页」可以用音量键翻页，也能调亮度。
-- **整理摘录**　在「Kindle → 笔记划线」跨书搜索，按书或类型筛选，导出 Markdown 或 TXT。也可以从[设备书架查看单本笔记](DEVELOPMENT.md#从-kindle-整理笔记)。同一标签页还有「阅读统计」和「设备书源」。
-- **图书和漫画**　可在「发现」进入 Z-Library 或 Kmoe 漫画，填写站点地址后搜索、[选卷下载到书架](DEVELOPMENT.md#从发现页下载图书与漫画)，断网后也可以从「站点下载记录」按书名、作者或站点查找本机原书，接着上次的位置读。
-- **Wi-Fi 传书**　在「书架 → ＋」或「我的」打开[传书页面](DEVELOPMENT.md#wi-fi-传书)，用同一局域网的浏览器批量发送书籍、字体、离线词典和书源。
-- **手机书源登录**　可在「发现 → 书源管理」点「登录」，在手机上搜书、阅读或下载，无需 Kindle 或 WebDAV。支持[网页登录和分步表单](DEVELOPMENT.md#在手机上登录书源)。声明了授权站点和回调的书源还可以使用[跨站授权](DEVELOPMENT.md#网页授权)。
-- **书源助手**　需要[帮 Kindle 登录](DEVELOPMENT.md#用手机登录-kindle-书源开发版)时，再打开「Kindle → 书源助手」配对。
-- **跨设备同步**　在「Kindle → WebDAV 同步」或「我的 → WebDAV」连接与 Kindle 相同的服务，共享书架、封面、分组、置顶、进度、书签、划线和笔记。开启自动同步和书架同步后，支持的本地原书也会上传。
-- **字体与词典**　在「我的 → WebDAV」分别开启[自备字体和离线词典同步](DEVELOPMENT.md#字体与词典按需同步)，保存后分别从「云端字体」和「云端词典」按需下载。生词本保留在本机。
-- **阅读统计**　在「我的 → 阅读统计」查看近半年热力图、时长分布和单本排行，可在 WebDAV 设置中单独开启统计同步。
-- **书源管理**　在「发现 → 书源管理」导入 JSON 文件或粘贴规则，支持搜索、分组、编辑和批量启停。可在 WebDAV 单独开启书源同步。
-- **链接加书**　从书架右上角的「＋」或「发现」进入「通过链接添加」。粘贴书籍链接或分享文字，核对书名、作者、书源和章节数后再加入书架。
-- **在线阅读**　在「发现 → 在线搜书」选择书源，查看封面、简介和目录，点章节直接阅读。支持正文插图和数字脚注，缺图可点按重试。书源可用 HTML、XPath、JSONPath 和[书源脚本](DEVELOPMENT.md#跨端书源解析)解析页面、生成搜索请求和处理分页。
-- **章评与段评**　可在「书源管理」按评论类型筛选书源。打开支持公开评论的书，轻点正文中间，选择「评论」。支持[晋江和通用评论规则](DEVELOPMENT.md#查看公开评论)。
-- **换源续读**　长按在线书可更换书源，也可从「书架 → 管理」多选后批量换源。无法确认阅读位置的书会保留原版。支持跨设备同步版本选择，各版本分别保留进度和笔记。
-- **追更**　在书架顶部批量刷新目录，也可以长按一本书或在正文目录里单独刷新。点「只看新章」能找到插在旧卷里的章节，出门前可以一键下载。
-- **离线阅读**　长按书架里的在线书，查看从当前章起能连读多少章。可补齐接下来 10 章或整本，也能只补插图。断网开书遇到缺章，可先读已存章节，恢复连接后原位重试。下载进度在「发现 → 下载任务」查看。
-- **离线导出**　长按在线书，点「导出书籍」保存 EPUB 或 TXT。保存前可以核对实际收录的章节和缺图数量。
-- **在线升级**　在「我的 → 在线升级」检查安卓正式版，查看更新说明、下载安装包并确认安装。GitHub 直连较慢时可手动切换加速线路。[升级说明](DEVELOPMENT.md#安卓在线升级)
+| 图文阅读 | 离线查词 | 阅读笔记 |
+| :---: | :---: | :---: |
+| [<img src="docs/screenshots/illustrated.png" width="268" alt="带插图和脚注的章节">](docs/screenshots/illustrated.png) | [<img src="docs/screenshots/dictionary.png" width="268" alt="在正文中查询单词并加入生词本">](docs/screenshots/dictionary.png) | [<img src="docs/screenshots/notes.png" width="268" alt="搜索书签、划线和笔记，按类型筛选并导出">](docs/screenshots/notes.png) |
 
-## 开发与许可
+</details>
 
-可用 Android Studio 打开本仓库。原生阅读组件的共享源码已随仓库提供。
+安卓模拟器截图，使用演示数据。部分界面为早期版本，点图可放大。
 
-[环境配置与本地验证](DEVELOPMENT.md#构建和本地验证) · [同步说明](DEVELOPMENT.md#和-kindle-共用书架) · [AGPL-3.0-only](LICENSE)
+## 在手机上读书
+
+- **安装与更新**　支持 Android 8.0 及以上的 ARM64 设备。下载 APK 后在手机上打开安装。已有旧版可在「我的 → [在线升级](DEVELOPMENT.md#安卓在线升级)」更新，或直接覆盖安装。若提示签名不一致，请保留原应用。
+- **导入本地书**　点「书架 → ＋ → 导入本地书」，选择无 DRM 的 TXT、EPUB、MOBI、AZW3、PDF 或 CBZ 等文件。也可点「书架 → ＋ → [Wi-Fi 传书](DEVELOPMENT.md#wi-fi-传书)」，从同一局域网的浏览器发送书籍、字体、词典和书源。
+- **搜书与追更**　在「发现 → 书源管理」导入可信书源，按需[在手机上登录](DEVELOPMENT.md#在手机上登录书源)，再到「发现 → 在线搜书」阅读或[下载新章](DEVELOPMENT.md#追更与下载新章)。无需 Kindle 或 WebDAV，手机的网页登录状态仅保存在本机。
+- **排版与翻页**　点正文中央呼出菜单，在「排版」中调整[字体与间距](DEVELOPMENT.md#阅读主题)，在「设备」中切换[翻页和滚动](DEVELOPMENT.md#翻页与菜单)。横排中文自动两端对齐，段末短行保持自然长度。应用配色在「我的 → 外观」中切换。
+- **查词和摘录**　长按正文可查词、划线、写笔记。到「我的 → 词典与生词本」[复习生词](DEVELOPMENT.md#离线词典与生词本)，或在[阅读笔记](DEVELOPMENT.md#阅读笔记)里筛选摘录，导出 Markdown 或 TXT。
+
+## 跨设备续读
+
+两端使用同一个 WebDAV 地址和账号，无需配对。[旧版迁移](CHANGELOG-0.1.5.md#跨设备同步)时保留原地址和旧目录，应用会自动创建 `LegadoPlus/`，只迁移已开启的项目。迁移后请停用旧版，避免新记录留在旧目录。
+
+1. 在「我的 → WebDAV」填写账号信息，选择同步内容。Kindle 端在「设置 → 云端同步 → 同步内容」选择对应项目。
+2. 如需同步分组和置顶，手机开启「书架分组和置顶」，Kindle 开启「分组与书源」。
+3. 手机首次连接时点「连接并同步」。先同步有阅读记录的设备，再到另一台同步并核对书架、进度、书签和笔记。
+
+开启自动同步和书架同步后，支持的本地原书也会上传。自备字体和离线词典默认关闭，可分别开启并[按需下载](DEVELOPMENT.md#字体与词典按需同步)。
+
+**局域网直连（可选）**　在 Kindle 上运行 LegadoBox，两端连入同一可信 Wi-Fi，从手机底部「Kindle」页[连接设备](DEVELOPMENT.md#从-kindle-接着读)，就能传书、遥控翻页或[整理 Kindle 摘录](DEVELOPMENT.md#从-kindle-整理笔记)。
+
+## 文档与许可
+
+[历史版本](https://github.com/IswordSun/Legado-plus-for-Android/releases) · [图书与漫画](DEVELOPMENT.md#从发现页下载图书与漫画) · [离线导出](DEVELOPMENT.md#把缓存的连载导出为-epub-或-txt) · [书源助手](DEVELOPMENT.md#用手机登录-kindle-书源开发版) · [跨端同步](DEVELOPMENT.md#和-kindle-共用书架)
+
+[构建与测试](DEVELOPMENT.md#构建和本地验证) · [AGPL-3.0-only](LICENSE) · [上游项目与致谢](NOTICE.md)
