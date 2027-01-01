@@ -23,13 +23,15 @@ final class SearchSourcePicker extends BaseAdapter {
     private final Page p;
     private final List<Item> sources,matches=new ArrayList<>();
     private final String selected;
+    private final Map<String,Integer> reviews;
     private final String owner;
     private final Filter filter;
     private final Consumer<Item> select;
     private ListView list;
     private TextView count,empty;
 
-    SearchSourcePicker(Page page,String owner,List<Item> sources,String selected,Filter filter,Consumer<Item> select) {
+    SearchSourcePicker(Page page,String owner,List<Item> sources,String selected,Map<String,Integer> reviews,Filter filter,Consumer<Item> select) {
+        this.reviews=reviews;
         this.p=page;
         this.owner=owner;
         this.sources=sources;
@@ -125,6 +127,7 @@ final class SearchSourcePicker extends BaseAdapter {
 
     private final class Row extends LinearLayout {
         final TextView name=p.line("",16,INK,true),site=p.line("",13,SUB,false);
+        final SourceReviews.Badges badges=new SourceReviews.Badges(p);
         final TextView saved=p.line("已保存登录",12,GREEN,false),current=p.line("当前",13,GREEN,true);
         Item item;
         Row() {
@@ -138,11 +141,15 @@ final class SearchSourcePicker extends BaseAdapter {
             title.addView(current);
             addView(title,FULL,AUTO);
             p.gap(this,5);
-            addView(site,FULL,AUTO);
+            LinearLayout meta=p.row();
+            meta.addView(badges);
+            p.add(meta,site,0,AUTO,1);
+            addView(meta,FULL,AUTO);
             p.action(this,null,()->select.accept(item));
         }
         void bind(Item value) {
             item=value;
+            badges.bind(item==null?0:reviews.getOrDefault(item.url,0));
             name.setText(item==null?"全部书源":item.name);
             site.setText(item==null?"搜索所有已启用的书源":SourceManager.site(item)
                     +(item.group.isEmpty()?"":"  ·  "+item.group));

@@ -341,3 +341,42 @@ fn legacy_login_helpers_are_loaded_only_when_the_rule_requests_them() {
     });
     assert_eq!(plan(no_form, "x", 1), Err(SCRIPT));
 }
+
+#[test]
+fn paced_requests_keep_real_delay_and_bounded_script_execution() {
+    let source = |code| json!({"searchUrl":format!("@js:{code}")});
+    let request = source("var t=Date.now(); while(Date.now()-t<650){}; '/search'");
+    let start = std::time::Instant::now();
+    assert_eq!(plan(request, "abc", 1).unwrap()["link"], "/search");
+    assert!(start.elapsed() >= std::time::Duration::from_millis(640));
+    for code in ["while(true){}", "while(Date.now()>0){}"] {
+        assert!(matches!(plan(source(code), "abc", 1), Err("书源脚本执行超时")));
+    }
+}
+
+#[test]
+fn detail_replays_only_the_declared_decorator_on_the_same_origin() {
+    let make = |link: &str, lib: &str| {
+        let rule = json!({"ruleSearch":{"bookUrl":r#"<js>"https://books.test/item?id="+result.get("id")+"@js:result=make(result)"</js>"#},"jsLib":lib});
+        parse("request",&rule.to_string(),BASE,&json!({"page":1,"detail":link}).to_string())
+    };
+    let good="https://books.test/item?id=42@js:result=make(result)";
+    let library="function make(x){return x+'&view=full'}";
+    assert_eq!(make(good,library).unwrap()["link"],"https://books.test/item?id=42&view=full");
+    assert!(make(&good.replace("42","42&x=1"),library).is_err());
+    assert!(make(&good.replace("make(result)","result"),library).is_err());
+    assert!(make(good,"function make(){return 'https://other.test/path'}").is_err());
+}
+
+#[test]
+fn quoted_json_id_detail_must_still_match_the_literal() {
+    let rule = json!({"ruleSearch":{"bookUrl":"<js>'https://books.test/work/{{$.id}}@js:result=page(result)'</js>"},
+        "jsLib":"function page(u){return u+'?html=1'}"});
+    let make = |s: &str| parse("request",&rule.to_string(),BASE,&json!({"page":1,"detail":s}).to_string());
+    let url="https://books.test/work/123@js:result=page(result)";
+    assert_eq!(make(url).unwrap()["link"],"https://books.test/work/123?html=1");
+    for invalid in [url.replace("123","../other"),url.replace("123","1&a=2"),
+            url.replace("books.test","else.test"),url.replace("page(result)","result")] {
+        assert!(make(&invalid).is_err());
+    }
+}

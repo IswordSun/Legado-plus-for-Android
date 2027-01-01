@@ -99,6 +99,20 @@ final class GroupData {
     }
     boolean contains(String group,String key) { return active(group) && flag(members.get(group),key); }
     boolean pinned(String key) { return flag(pins,key); }
+    // Use explicit false values so stale copies cannot restore an old pin
+    // or group after the same file is imported again.
+    boolean forget(Set<String> ids) {
+        long revision=next();
+        boolean changed=false;
+        for(String id:ids) {
+            if(flag(pins,id)) { pins.put(id,new Change<>(revision,false)); changed=true; }
+            for(Map<String,Change<Boolean>> rows:members.values()) if(flag(rows,id)) {
+                rows.put(id,new Change<>(revision,false));
+                changed=true;
+            }
+        }
+        return changed;
+    }
     private long next() {
         long revision=0;
         for(Change<?> row:groups.values()) revision=Math.max(revision,row.revision);

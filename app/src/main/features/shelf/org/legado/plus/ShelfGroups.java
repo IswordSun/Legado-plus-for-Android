@@ -130,6 +130,13 @@ final class ShelfGroups {
         return result;
     }
 
+    static synchronized void forget(Context c,String account,Set<String> ids) throws Exception {
+        ShelfGroups before=current(c,account);
+        GroupData next=new GroupData();
+        next.merge(before.data,false);
+        if(next.forget(ids)) save(c,account,before.storage,next);
+    }
+
     static int exchange(Context c,DavAccount a,Dav dav) throws Exception {
         GroupData local=null;
         if(a.groups) synchronized(ShelfGroups.class) {

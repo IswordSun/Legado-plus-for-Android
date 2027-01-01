@@ -143,7 +143,7 @@ final class BoxHub {
                 .setPositiveButton("连接",(d,n)->connect(device,"",""))
                 .setNeutralButton("忘记设备",(d,n)->new AlertDialog.Builder(host).setTitle("忘记这台 Kindle？")
                         .setMessage("仅移除手机里的连接记录，书架和云端数据保持不变。")
-                        .setPositiveButton("忘记",(v,i)->{ stop(); device.forget(); host.refreshBox(); })
+                        .setPositiveButton("忘记",(v,i)->{ stop(); device.forget(); host.refresh(); })
                         .setNegativeButton("取消",null).show())
                 .setNegativeButton("取消",null).show();
     }
@@ -274,7 +274,7 @@ final class BoxHub {
                     if(generation!=step) return;
                     status="";
                     done.run();
-                    host.refreshBox();
+                    host.refresh();
                 });
             } catch(Exception e) {
                 host.runOnUiThread(()->{

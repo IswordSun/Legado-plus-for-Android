@@ -40,9 +40,77 @@ final class ProseAlignment {
     }
 
     private static StaticLayout measure(CharSequence text,TextPaint paint,int width) {
+        return measure(text,paint,width,Layout.BREAK_STRATEGY_SIMPLE,Layout.HYPHENATION_FREQUENCY_NONE);
+    }
+
+    private static StaticLayout measure(CharSequence text,TextPaint paint,int width,int breaks,int hyphens) {
         return StaticLayout.Builder.obtain(text,0,text.length(),paint,width)
-                .setIncludePad(false).setBreakStrategy(Layout.BREAK_STRATEGY_SIMPLE)
-                .setHyphenationFrequency(Layout.HYPHENATION_FREQUENCY_NONE).build();
+                .setIncludePad(false).setBreakStrategy(breaks).setHyphenationFrequency(hyphens).build();
+    }
+
+    // Android justifies the text runs around each ReplacementSpan, leaving
+    // the span itself unspaced. Reserve an equal part of the remaining width
+    // for each private glyph. Never move a wrap or fill a paragraph's last line.
+    static void spaceWebGlyphs(Spanned text,TextPaint paint,int width,int breaks,int hyphens) {
+        if(width<=0 || text.length()<4 || Build.VERSION.SDK_INT<35) return;
+        StaticLayout lines=measure(text,paint,width,breaks,hyphens);
+        boolean adjusted=false;
+        for(int i=0;i+1<lines.getLineCount();i++) {
+            int start=lines.getLineStart(i),end=lines.getLineEnd(i);
+            if(end<=start || text.charAt(end-1)=='\n' || lines.getParagraphDirection(i)!=Layout.DIR_LEFT_TO_RIGHT)
+                continue;
+            end=lines.getLineVisibleEnd(i);
+            if(end-start<3 || text.getSpans(start,end,AlignmentSpan.class).length!=0) continue;
+            var letters=text.getSpans(start,end,CompanionGlyphs.Ink.class);
+            if(letters.length==0 || hasInlineObject(text,start,end)) continue;
+            float slack=width-lines.getLineRight(i);
+            int gaps=Character.codePointCount(text,start,end)-1;
+            if(gaps<2 || slack<1 || slack>paint.getTextSize()*3) continue;
+            float step=(slack-.5f)/gaps;
+            if(step>paint.getTextSize()*.22f) continue;
+            int reserved=0;
+            adjusted=true;
+            for(int j=0;j<letters.length;j++) {
+                var letter=letters[j];
+                int pos=text.getSpanStart(letter);
+                int next=Math.min((int)slack,Math.round(step*(j+1)));
+                int extra=next-reserved;
+                letter.track(extra,pos==start?0:pos+1==end?extra:extra*.5f);
+                reserved=next;
+            }
+        }
+        // Breaks are resolved independently for each paragraph. Rounding
+        // and line balancing may change them. Preserve the unmodified layout
+        // for just that paragraph instead of disabling spacing for a chapter.
+        if(!adjusted) return;
+        StaticLayout check=measure(text,paint,width,breaks,hyphens);
+        int first=0;
+        boolean moved=false;
+        for(int i=0;i<lines.getLineCount();i++) {
+            int start=lines.getLineStart(i),end=lines.getLineEnd(i);
+            if(end<=start) continue;
+            int current=check.getLineForOffset(start);
+            moved|=check.getLineStart(current)!=start || check.getLineEnd(current)!=end;
+            if(end<text.length() && text.charAt(end-1)!='\n') continue;
+            if(moved) {
+                for(var letter:text.getSpans(first,end,CompanionGlyphs.Ink.class)) letter.track(0,0);
+                moved=false;
+            }
+            first=end;
+        }
+    }
+
+    private static boolean sameWraps(Layout before,Layout after) {
+        if(before.getLineCount()!=after.getLineCount()) return false;
+        for(int i=1;i<before.getLineCount();i++)
+            if(before.getLineStart(i)!=after.getLineStart(i)) return false;
+        return true;
+    }
+
+    private static boolean hasInlineObject(Spanned text,int start,int end) {
+        for(ReplacementSpan span:text.getSpans(start,end,ReplacementSpan.class))
+            if(!(span instanceof CompanionGlyphs.Ink)) return true;
+        return false;
     }
 
     static CharSequence legacy(CharSequence text,TextPaint paint,int width) {
@@ -58,7 +126,7 @@ final class ProseAlignment {
             float slack=width-layout.getLineRight(i);
             if(slack<=1 || slack>paint.getTextSize()*3 || end-start<4) continue;
             if(text instanceof Spanned s && (s.getSpans(start,end,AlignmentSpan.class).length>0 ||
-                    s.getSpans(start,end,ReplacementSpan.class).length>0)) continue;
+                    hasInlineObject(s,start,end))) continue;
             boolean cjk=false;
             for(int k=start;k<end;) {
                 int cp=raw.codePointAt(k);
@@ -76,10 +144,6 @@ final class ProseAlignment {
         if(result==null) return text;
         // A font can shape a run differently with tracking enabled. Preserve
         // the original wrap points if that would change any page boundary.
-        StaticLayout measured=measure(result,paint,width);
-        if(measured.getLineCount()!=layout.getLineCount()) return text;
-        for(int i=1;i<layout.getLineCount();i++)
-            if(measured.getLineStart(i)!=layout.getLineStart(i)) return text;
-        return result;
+        return sameWraps(layout,measure(result,paint,width))?result:text;
     }
 }

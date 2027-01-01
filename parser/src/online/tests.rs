@@ -525,3 +525,201 @@ fn jinjiang_reviews_ignore_other_paragraphs_and_scope_reply_pages() {
     q["paragraph"]=3.into();
     assert!(parse("reviewPlan",spec,&q.to_string(),"").is_err());
 }
+
+#[test]
+fn paragraph_map_supports_nested_counts_and_opaque_ids() {
+    let spec = json!(["https://book.test", {
+        "reviewSummaryUrl":"/counts/{{bookId}}/{{chapterId}}", "indexBase":0,
+        "summaryListRule":"$.data.data","summaryMap":true,
+        "summaryParagraphDataRule":"$.key","reviewDetailUrl":"/reply/{{paraData}}",
+        "detailListRule":"$.data.data_list[*]","detailContentRule":"$.comment.common.content.text"
+    }]).to_string();
+    let q = json!({"chapter":"https://book.test/read?item_id=17&id=1",
+        "book":"https://book.test/list?book_id=29","page":1,
+        "paragraph":0,"summary":true,"body":"甲\n乙\n丙"}).to_string();
+    assert_eq!(parse("reviewPlan", &spec, &q, "").unwrap()["url"], "https://book.test/counts/29/17");
+    let body = r#"{"data":{"data":{"0":{"key":"a/b","count":"2"},"1":{"count":3},"2":{"count":-1}}}}"#;
+    let result = parse("reviewPage", &spec, &q, body).unwrap();
+    assert_eq!(result["marks"].as_array().unwrap().len(), 2);
+    assert_eq!(result["marks"][0]["data"], "a/b");
+    assert_eq!(result["marks"][0]["count"], 2);
+    assert_eq!(result["marks"][1]["data"], "1");
+    assert_eq!(result["marks"][1]["count"], 3);
+}
+
+#[test]
+fn public_review_programs_are_local_bounded_and_keep_opaque_paragraph_keys() {
+    let mut spec=json!(["https://books.test",{
+        "reviewSummaryUrl":"<js>'/count'</js>", "summaryListRule":"$.items[*]",
+        "summaryParagraphIndexRule":"@js:src.index+1","summaryCountRule":"$.count",
+        "summaryParagraphDataRule":"@js:src.id+'|'+book.bookUrl.slice(-2)",
+        "reviewDetailUrl":"@js:'/comment/'+encodeURIComponent(paraData)",
+        "detailListRule":"$.rows[*]", "detailContentRule":"@js:format(src.get('words'))"
+    },"function format(words){return JSON.stringify({text:words.get(0)+words.size()})}"]);
+    let mut q = json!({"chapter":"https://books.test/c1","book":"https://books.test/29",
+        "page":1,"paragraph":0,"summary":true,"body":"甲\n乙"});
+    let plan = |s:&Value,q:&Value| parse("reviewPlan",&s.to_string(),&q.to_string(),"");
+    let read = |s:&Value,q:&Value,raw:&str| parse("reviewPage",&s.to_string(),&q.to_string(),raw);
+    assert_eq!(plan(&spec,&q).unwrap()["url"],"https://books.test/count");
+    let rows = r#"{"items":[{"index":1,"count":3,"id":"a/b"}]}"#;
+    let marks=read(&spec,&q,rows).unwrap();
+    assert_eq!(marks["marks"][0]["data"],"a/b|29");
+    assert_eq!(marks["marks"][0]["paragraph"],2);
+    q["paragraphData"]=marks["marks"][0]["data"].clone();
+    q["summary"]=json!(false);
+    q["paragraph"]=json!(2);
+    assert_eq!(plan(&spec,&q).unwrap()["url"],"https://books.test/comment/a%2Fb%7C29");
+    let comments=r#"{"rows":[{"words":["灯","塔"]}]}"#;
+    assert_eq!(read(&spec,&q,comments).unwrap()["items"][0]["body"],"灯2");
+    // A library may declare an unused optional Java alias. It should not
+    // alter an unrelated public comment, or provide a usable host object.
+    spec[2]=json!(format!("var Optional=Packages.java.util.Arrays; {}",spec[2].as_str().unwrap()));
+    assert_eq!(read(&spec,&q,comments).unwrap()["items"][0]["body"],"灯2");
+    let mut unavailable=spec.clone();
+    unavailable[1]["detailContentRule"]=json!("@js:Optional.toString()");
+    assert!(read(&unavailable,&q,comments).is_err());
+    spec[1]["reviewDetailUrl"]=json!("@js:'https://other.test/'+paraData");
+    assert!(plan(&spec,&q).is_err());
+    spec[1]["reviewDetailUrl"]=json!("/comments/{{paraData}}");
+    for expr in ["@js:java.ajax('x')","@js:while(true){}"] {
+        spec[1]["detailContentRule"]=json!(expr);
+        assert!(read(&spec,&q,comments).is_err());
+    }
+}
+
+#[test]
+fn public_review_post_keeps_json_and_rejects_non_public_options() {
+    let mut spec=json!(["https://books.test",{
+        "reviewSummaryUrl":"/summary","summaryListRule":"$.data","summaryMap":true,
+        "reviewDetailUrl":"@js:'/list,'+JSON.stringify({method:'POST',body:{id:paraData,page:page}})",
+        "detailListRule":"$.data.rows[*]","detailContentRule":"$.text"
+    }]);
+    let q=json!({"chapter":"https://books.test/c","book":"https://books.test/b",
+        "paragraph":1,"page":2,"paragraphData":"a{{key}}|乙"}).to_string();
+    let plan=|spec:&Value|parse("reviewPlan",&spec.to_string(),&q,"");
+    let ok=plan(&spec).unwrap();
+    assert_eq!(ok["url"],"https://books.test/list");
+    assert_eq!(serde_json::from_str::<Value>(ok["queryJson"].as_str().unwrap()).unwrap(),
+        json!({"id":"a{{key}}|乙","page":2}));
+    let response = format!("\u{feff}{}",json!({"code":0,"data":json!({"rows":[{"text":"清风"}]}).to_string()}));
+    assert_eq!(parse("reviewPage",&spec.to_string(),&q,&response).unwrap()["items"][0]["body"],"清风");
+    assert!(parse("reviewPage",&spec.to_string(),&q,r#"{"code":429,"data":{"rows":[]}}"#).is_err());
+    for bad in ["{method:'POST',body:{},headers:{Cookie:'x'}}","{method:'POST',body:'invalid'}",
+        "{method:'DELETE'}","{method:'POST',body:{},js:'x'}"] {
+        spec[1]["reviewDetailUrl"]=json!(format!("@js:'/list/'+paraIndex+','+JSON.stringify({bad})"));
+        assert!(plan(&spec).is_err());
+    }
+}
+
+#[test]
+fn public_review_service_errors_are_not_empty_lists() {
+    for bad in [
+        json!({"code":"LOGIN_REQUIRED", "data":[]}),
+        json!({"code":0,"data":"{\"code\":403,\"data\":[]}"}),
+        json!({"data":{"success":false}}),
+        json!({"data":"[broken"}),
+    ] {
+        assert!(review_rules::response(bad.to_string().as_bytes()).is_err());
+    }
+    let wrapped = json!({"code":"0","data":"\u{feff}[{\"count\":3}]"});
+    assert_eq!(review_rules::response(wrapped.to_string().as_bytes()).unwrap()["data"][0]["count"], 3);
+}
+
+#[test]
+fn search_accepts_detail_responses_only_on_full_book_url_matches() {
+    let source = json!({
+        "bookUrlPattern": r"https://books\.example/work/[0-9]+",
+        "ruleSearch": {"bookList":"$.hits[*]", "name":"$.title", "bookUrl":"$.url"},
+        "ruleBookInfo": {"init":"@css:.work","name":"@css:h1@text", "author":"@css:b@text",
+                         "bookUrl":"@css:a@href"}
+    });
+    let url = "https://books.example/work/9007199254740993";
+    let html = "<h1>无关标题</h1><div class='work'><h1>山海</h1><b>江水</b><a href='/wrong'>链接</a></div>";
+    let result = parse("search", &source.to_string(), url, html).unwrap();
+    assert_eq!(result["items"], json!([{"name":"山海","author":"江水","bookUrl":url}]));
+    assert_eq!(result["hasMore"], false);
+    let regular = r#"{"hits":[{"title":"山海","url":"/work/4"}]}"#;
+    for other in ["https://query.example/search", "https://books.example/work/42?similar=1"] {
+        let result = parse("search", &source.to_string(), other, regular).unwrap();
+        assert_eq!(result["items"][0]["bookUrl"], "/work/4");
+    }
+    assert!(parse("search", &source.to_string(), url, "<p>空白</p>").is_err());
+    let mut invalid = source.clone();
+    invalid["bookUrlPattern"] = json!("[");
+    assert_eq!(parse("search", &invalid.to_string(), url, regular).unwrap()["items"][0]["name"],"山海");
+    let mut legacy = json!({"ruleBookUrlPattern": source["bookUrlPattern"],"ruleBookName":"@css:h1@text"});
+    assert_eq!(parse("search", &legacy.to_string(), url, "<h1>海</h1>").unwrap()["items"][0]["name"],"海");
+    // As on Kindle, an explicitly blank modern pattern disables its legacy alias.
+    legacy["bookUrlPattern"] = json!("");
+    legacy["ruleSearch"] = source["ruleSearch"].clone();
+    assert_eq!(parse("search", &legacy.to_string(), url, regular).unwrap()["items"][0]["bookUrl"], "/work/4");
+}
+
+#[test]
+fn zero_based_review_offsets_do_not_mix_chapters_or_advertise_a_phantom_page() {
+    let mut rule = json!(["https://books.test", {
+        "reviewSummaryUrl":"https://discussion.test/ch/{{bookId}}/{{chapterId}}/counts",
+        "summaryMap":true,"indexBase":0,"summaryListRule":"$.data",
+        "reviewDetailUrl":"https://discussion.test/ch/{{bookId}}/{{chapterId}}?p={{paraIndex}}&from={{offset}}",
+        "detailListRule":"$.data.comments[*]","detailContentRule":"$.text","pageSize":2,
+        "detailHasMoreRule":"$.data.has_more","detailTotalRule":"$.data.total"
+    }]);
+    let mut q = json!({"book":"https://books.test/book/9007199254740993",
+        "chapter":"https://books.test/reader/9007199254740995","page":1,
+        "paragraph":0,"summary":true,"body":"第一段\n\n第二段"});
+    let call = |s:&Value,query:&Value,stage,raw:&str| parse(stage,&s.to_string(),&query.to_string(),raw);
+    let marks = call(&rule,&q,"reviewPage",r#"{"ok":true,"data":{"0":101,"1":3,"10000":1}}"#).unwrap();
+    assert_eq!(marks["marks"].as_array().unwrap().len(),2);
+    assert_eq!(marks["marks"][0]["count"],101);
+    assert_eq!(marks["marks"][1]["data"],"1");
+    q["summary"]=json!(false);
+    q["paragraph"]=json!(2);
+    let plan=|r:&Value,q:&Value|call(r,q,"reviewPlan","");
+    assert_eq!(plan(&rule,&q).unwrap()["url"],"https://discussion.test/ch/9007199254740993/9007199254740995?p=1&from=0");
+    let mut page = json!({"ok":true,"data":{"comments":[{"text":"甲"}],"has_more":true,"total":"3"}});
+    let first = call(&rule,&q,"reviewPage",&page.to_string()).unwrap();
+    assert_eq!(first["more"],true);
+    assert_eq!(first["total"],3);
+    q["page"]=json!(2);
+    assert!(plan(&rule,&q).unwrap()["url"].as_str().unwrap().ends_with("?p=1&from=2"));
+    page["data"]["comments"]=json!([{"text":"乙"},{"text":"丙"}]);
+    page["data"]["has_more"]=json!(false);
+    let last = call(&rule,&q,"reviewPage",&page.to_string()).unwrap();
+    assert_eq!(last["more"],false);
+    assert_eq!(last["items"][1]["body"],"丙");
+    page["data"]["has_more"]=json!("invalid");
+    assert!(call(&rule,&q,"reviewPage",&page.to_string()).is_err());
+    page["data"]["has_more"]=Value::Null;
+    assert!(call(&rule,&q,"reviewPage",&page.to_string()).is_err());
+    rule[1].as_object_mut().unwrap().remove("detailHasMoreRule");
+    assert_eq!(call(&rule,&q,"reviewPage",&page.to_string()).unwrap()["more"],false);
+    rule[1]["pageSize"]=json!(9999);
+    assert!(plan(&rule,&q).unwrap()["url"].as_str().unwrap().ends_with("&from=100"));
+    assert!(call(&rule,&q,"reviewPage",r#"{"ok":false,"data":{"comments":[],"total":0}}"#).is_err());
+}
+
+#[test]
+fn declared_script_badges_never_enable_unsupported_requests() {
+    let script = json!({"enabled":true, "reviewSummaryUrl":"<js>bind(java,source);summary()</js>",
+        "summaryListRule":"$.data","summaryParagraphIndexRule":"$.index","summaryCountRule":"$.count",
+        "reviewDetailUrl":"{{detail(paraData)}}","detailListRule":"$.rows","detailContentRule":"@js:item(result)",
+        "reviewQuoteUrl":"/replies"});
+    let mut disabled = script.clone();
+    disabled["enabled"] = "False".into();
+    let mut partial = script.clone();
+    partial["detailContentRule"] = Value::Null;
+    let mut private = script.clone();
+    private["deviceOrigin"] = "https://auth.test".into();
+    let raw = json!([
+        ["https://example.test",script.to_string()],
+        ["https://example.test",{"chapterReviewUrl":"<js>chapter(java)</js>","contentRule":"$.body"}],
+        ["https://example.test",{"reviewQuoteUrl":"/replies","contentRule":"$.body"}],
+        ["https://example.test",disabled], ["https://example.test",partial],
+        ["https://example.test",private], ["https://m.jjwxc.net",null],
+    ]);
+    let data = parse("reviewFlags",&raw.to_string(),"","").unwrap();
+    assert_eq!(data["pending"],json!([1,2,0,0,0,0,0]));
+    assert_eq!(data["flags"],json!([[],[],[],[],[],[],["paragraphReview","chapterReview"]]));
+    let rejected = json!(["https://example.test",script]);
+    assert_eq!(parse("reviewPlan",&rejected.to_string(),"","").unwrap()["flags"],0);
+}

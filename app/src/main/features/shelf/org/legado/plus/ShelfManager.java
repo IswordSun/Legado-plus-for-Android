@@ -311,7 +311,10 @@ final class ShelfManager {
         int export=b.online!=null ? choices.size() : -1;
         if(export>=0) choices.add("导出书籍");
         if(grouped(b)) choices.add("移出分组");
+        int archive=choices.size();
         choices.add("移出书架");
+        int delete=choices.size();
+        choices.add("删除书籍");
         new AlertDialog.Builder(page).setTitle(b.title)
             .setItems(choices.toArray(new String[0]),(d,i)->{
                 if(!unchanged(shown)) return;
@@ -323,9 +326,32 @@ final class ShelfManager {
                 else if(i==change) page.switchSource(b);
                 else if(i==offline) page.offline(b);
                 else if(i==export) page.exportBook(b);
-                else if(i==choices.size()-1) remove.run();
+                else if(i==archive) remove.run();
+                else if(i==delete) confirmDelete(shown,b);
                 else removeFromGroup(one);
             }).setNegativeButton("取消",null).show();
+    }
+    private void confirmDelete(ShelfGroups shown,Book book) {
+        String owner=account;
+        boolean shared=!owner.isEmpty() && (book.cloud || book.kindle);
+        Set<String> urls=BookDeletion.family(CloudShelf.journal(page,owner),book.id);
+        String editions=urls.size()>1?"包括换源前的版本，共 "+urls.size()+" 个版本。":"";
+        String scope=shared?"删除本机和 WebDAV 云端的书籍副本、阅读进度、书签、划线和笔记。其他设备同步后也会删除。":
+                "删除本机的书籍副本、阅读进度、书签、划线和笔记。";
+        new AlertDialog.Builder(page).setTitle("删除《"+book.title+"》？")
+                .setMessage(editions+scope+"\n\n保留阅读统计和书名，导入前的原文件不受影响。此操作无法撤销。")
+                .setNegativeButton("取消",null)
+                .setPositiveButton("确认删除",(d,w)->{
+                    if(!unchanged(shown)) return;
+                    saving=true;
+                    page.message("正在删除书籍…");
+                    Sync.deleteBook(page,owner,book,urls,(unused,status,success)->{
+                        saving=false;
+                        if(page.isDestroyed() || page.isFinishing()) return;
+                        page.shelfChanged(true);
+                        page.message(status);
+                    });
+                }).show();
     }
     private void removeFromGroup(List<Book> books) {
         if(current==null) edit("move_to_group",null,null,false,books);

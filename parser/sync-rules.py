@@ -6,8 +6,8 @@ from pathlib import Path
 
 FILES = (
     'reading_formats.rs', 'rules/LICENSE-MIT.txt', 'rules/html.rs', 'rules/jsonpath.rs',
-    'rules/rule_analyzer.rs', 'rules/list.rs', 'rules/script_value.rs', 'rules/script_library.rs', 'rules/web_auth.rs',
-    'rules/script_prelude.js', 'script_selectors.rs', 'script_selectors.js',
+    'rules/rule_analyzer.rs', 'rules/list.rs', 'rules/web_font.rs', 'rules/page_state.rs', 'rules/public_reading.rs', 'rules/script_value.rs', 'rules/script_library.rs', 'rules/web_auth.rs',
+    'rules/script_prelude.js', 'script_selectors.rs', 'script_selectors.js', 'script_namespaces.js', 'script_utf8.js',
     'rules/login_form.rs', 'rules/login_response.rs', 'rules/legacy_script.rs', 'rules/url_script.rs', 'rules/script_store.rs',
     'script_request.rs', 'script_request.js', 'script_http.js', 'script_dates.rs',
     'jsoup.rs', 'java_regex.rs', 'review_rules.rs', 'android_chinese.rs',

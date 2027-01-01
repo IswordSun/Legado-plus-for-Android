@@ -87,8 +87,34 @@ pub(super) fn request_page(request: &str) -> Result<String> {
     String::from_utf8(bytes).map_err(|_| SCRIPT)
 }
 
+// Only the native reader supplies these fields. Never merge arbitrary page
+// objects into globals or persist a previous book in the source's variables.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Reading {
+    book_url: String,
+    toc_url: String,
+    url: String,
+    index: i32,
+    title: String,
+    pub(super) next: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all="camelCase", deny_unknown_fields)]
+struct SelectedBook {
+    book_url: String,
+    #[serde(default)]
+    toc_url: String,
+    #[serde(default)]
+    fields: std::collections::HashMap<String,String>,
+}
+
 #[derive(Default)]
 pub(super) struct Scripts {
+    selected: Option<(String,String)>,
+    pub(super) fields: super::fields::Variables,
+    pub(super) reading: Option<Reading>,
     pub(super) state: Rc<state::Local>,
     pending_library: Option<serde_json::Value>,
     // Some older sources explicitly eval shared helpers from loginUrl.
@@ -121,7 +147,21 @@ pub(super) enum Input<'a> {
     Chapter,
 }
 
+pub(super) fn format_time(millis: f64) -> String {
+    script_dates::local_time(millis)
+}
+
 impl Scripts {
+    pub(super) fn select_book(&mut self, raw: &str) -> Result<()> {
+        if raw.len()>512*1024 {return Err(LARGE)}
+        let selected:SelectedBook=serde_json::from_str(raw).map_err(|_|super::INVALID)?;
+        if selected.book_url.is_empty() || selected.book_url.len()>65536 || selected.toc_url.len()>65536 {
+            return Err(super::INVALID);
+        }
+        self.selected=Some((selected.book_url,selected.toc_url));
+        self.fields.inherit(selected.fields)
+    }
+
     pub(super) fn from_source(source: &mut serde_json::Value, catalogue: bool) -> Self {
         let pending_login = match source["loginUrl"].take() {
             serde_json::Value::String(text) => Some(text),
@@ -322,6 +362,7 @@ impl Scripts {
             let java = Object::new(ctx.clone())?;
             java.set("__select", Func::new(script_selectors::query))?;
             let chapter = matches!(kind, Input::Chapter);
+            let request = matches!(kind, Input::Request(..));
             let mut links = None;
             let row = match kind {
                 Input::Links {
@@ -388,6 +429,52 @@ impl Scripts {
             if variables {
                 state::install(&ctx, &java, &self.state)?;
             }
+            if self.selected.is_some() || script.contains("book.") || self.library.contains("book.") || script.contains("java.get(") {
+                let book = if variables {
+                    ctx.globals().get::<_,Object>("book")?
+                } else {
+                    Object::new(ctx.clone())?
+                };
+                if let Some((url,toc))=&self.selected {
+                    book.set("bookUrl",url.as_str())?;
+                    book.set("tocUrl",toc.as_str())?;
+                }
+                if let Some(fields)=self.fields.snapshot() {
+                    // Bind a read-only row projection, separate from the
+                    // persistent per-source and account variables.
+                    let values=ctx.json_parse(fields.to_string())?;
+                    static READ:script_value::Builtin=script_value::Builtin::new(
+                        r#"((book,java,fields)=>{
+                            const has=k=>Object.prototype.hasOwnProperty.call(fields,k);
+                            const get=java.get;
+                            book.getVariable=k=>has(k)?fields[k]:'';
+                            java.get=(k,...rest)=>has(k)?fields[k]:(get?get(k,...rest):'');
+                        })"#);
+                    let install:Function=READ.eval(&ctx)?;
+                    install.call::<_,()>((book.clone(),java.clone(),values))?;
+                } else if !variables {
+                    book.set("getVariable",Func::new(|_:String|String::new()))?;
+                }
+                ctx.globals().set("book",book)?;
+            }
+            if let Some(page) = &self.reading {
+                let globals = ctx.globals();
+                let book = if variables {
+                    globals.get::<_, Object>("book")?
+                } else {
+                    Object::new(ctx.clone())?
+                };
+                book.set("bookUrl", page.book_url.as_str())?;
+                book.set("tocUrl", page.toc_url.as_str())?;
+                globals.set("book", book)?;
+                let chapter = Object::new(ctx.clone())?;
+                chapter.set("url", page.url.as_str())?;
+                chapter.set("title", page.title.as_str())?;
+                chapter.set("index", page.index)?;
+                globals.set("chapter", chapter)?;
+                globals.set("title", page.title.as_str())?;
+                globals.set("nextChapterUrl", page.next.as_str())?;
+            }
             if uses_login {
                 let source: Object = ctx.globals().get("source")?;
                 source.set("loginUrl", self.login.as_str())?;
@@ -398,10 +485,25 @@ impl Scripts {
             if let Some(meta) = checked {
                 request::install_check(&ctx, meta)?;
             }
-            let value = if self.library.is_empty() {
-                script_value::eval(&ctx, &prepared)?
+            let program = if self.library.is_empty() {
+                prepared
             } else {
-                script_value::eval(&ctx, &format!("{}\n;\n{prepared}", self.library))?
+                format!("{}\n;\n{prepared}", self.library)
+            };
+            let value = if request {
+                // Credit only time actually yielded. Keep the original CPU
+                // limit, a finite wait allowance, and the shared page budget.
+                let remaining = Cell::new(Duration::from_millis(1800));
+                script_value::eval_with_wait(&ctx, &program, move |elapsed| {
+                    let credit = remaining.get().min(elapsed);
+                    remaining.set(remaining.get() - credit);
+                    DEADLINE.with(|limit| {
+                        let page_end = end + HTTP_WAIT.with(Cell::get);
+                        limit.set(limit.get().map(|t| (t + credit).min(page_end)));
+                    });
+                })?
+            } else {
+                script_value::eval(&ctx, &program)?
             };
             if value.is_promise() {
                 return Err(rquickjs::Error::WouldBlock);
@@ -435,7 +537,11 @@ impl Scripts {
                     }
                 }
             }
-            let output = script_value::stringify(&ctx, value)?;
+            let output = if chapter {
+                script_value::chapter_output(&ctx, value, script, input)?
+            } else {
+                script_value::stringify(&ctx, value)?
+            };
             if let Some(bindings) = form {
                 bindings.capture(&ctx)?;
             }

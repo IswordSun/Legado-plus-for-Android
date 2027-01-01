@@ -36,10 +36,14 @@ final class OnlineCovers {
     static { NETWORK.allowCoreThreadTimeOut(true); }
 
     private final Context app;
-    private final String account,source,site,version,primary,fallback;
+    private final String account,source,site,version,primary,fallback,bookUrl,title,placeholder;
     private final File directory;
 
-    private OnlineCovers(Context c,String account,String source,String site,String version,String primary,String fallback) {
+    private OnlineCovers(Context c,String account,String source,String site,String version,String primary,String fallback,
+                         String bookUrl,String title,String placeholder) {
+        this.bookUrl=bookUrl;
+        this.title=title;
+        this.placeholder=placeholder;
         this.app=c.getApplicationContext();
         this.account=account;
         this.source=source;
@@ -50,7 +54,7 @@ final class OnlineCovers {
         directory=new File(app.getCacheDir(),"online-covers");
     }
     private OnlineCovers(Context c,String account,OnlineBook b) {
-        this(c,account,b.source,b.sourceUrl,b.coverVersion,b.coverUrl,b.coverFallback);
+        this(c,account,b.source,b.sourceUrl,b.coverVersion,b.coverUrl,b.coverFallback,b.bookUrl,b.title,b.coverPlaceholder);
     }
 
     static void bind(ImageView image,JSONObject row) {
@@ -58,7 +62,8 @@ final class OnlineCovers {
         Context app=c.getApplicationContext();
         String account=DavAccount.get(app).id;
         DISK.execute(()->new OnlineCovers(app,account,row.optString("source"),row.optString("sourceUrl"),
-                row.optString("coverVersion"),row.optString("coverUrl"),row.optString("coverFallback"))
+                row.optString("coverVersion"),row.optString("coverUrl"),row.optString("coverFallback"),
+                row.optString("bookUrl"),row.optString("name"),row.optString("coverPlaceholder"))
                 .display(image,null));
     }
 
@@ -82,14 +87,20 @@ final class OnlineCovers {
         covers.load(null);
     }
 
-    private static String key(String account,String source,String site,String version,String url) {
+    // Older imports stored the site's shared loading indicator as a cover.
+    // Never reuse that bitmap or collapse different books into a single job.
+    private static boolean loadingImage(String url) {
+        return url.endsWith("/novel-static/5cb03bd354145bc7815a5e09d4b15cfc");
+    }
+    private static String key(String account,String source,String site,String version,String url,String book) {
+        if(loadingImage(url)) url+="\n"+book;
         return Wire.digest(account+"\n"+source+"\n"+site+"\n"+version+"\n"+url)+".png";
     }
     static Bitmap peek(String account,OnlineBook book,String url) {
-        return url.isEmpty()?null:MEMORY.get(key(account,book.source,book.sourceUrl,book.coverVersion,url));
+        return url.isEmpty()?null:MEMORY.get(key(account,book.source,book.sourceUrl,book.coverVersion,url,book.bookUrl));
     }
     private File file(String url) {
-        return new File(directory,key(account,source,site,version,url));
+        return new File(directory,key(account,source,site,version,url,bookUrl));
     }
 
     static File readyFile(Context c,String account,OnlineBook b) {
@@ -152,7 +163,7 @@ final class OnlineCovers {
             if(bitmap!=null) MEMORY.put(key,bitmap);
             synchronized(ACTIVE) { ACTIVE.remove(key); }
             result.complete(bitmap);
-            if(fetched && bitmap!=null && keep) Sync.previewReady(app,account);
+            if(fetched && bitmap!=null && (keep || loadingImage(url))) Sync.previewReady(app,account);
         }
     }
 
@@ -213,6 +224,28 @@ final class OnlineCovers {
                 && account.equals(DavAccount.get(app).id)?rule:null;
     }
 
+    // An expired cover for a public edition can only be refreshed from
+    // its canonical detail page. Its import key can name a different host.
+    private void refreshPublic(SourceRule rule,File tmp) throws Exception {
+        if(!OnlineRequest.publicPage(bookUrl)) throw new IOException("封面来源无效");
+        String raw=rule.readingJson(app);
+        OnlineRequest page=OnlineRequest.get(app,new JSONObject(raw),rule,bookUrl,"",1);
+        JSONObject detail=OnlineParser.parse(app,"info",raw,page.url,page.body);
+        String fresh=OnlineRequest.coverUrl(page.url,detail.optString("coverUrl"));
+        if(fresh.isEmpty() || fresh.equals(primary) || loadingImage(fresh) ||
+                !title.equals(detail.optString("name")) || active()!=rule) throw new IOException("暂无新封面");
+        OnlineRequest.downloadCover(app,new JSONObject(),fresh,tmp);
+    }
+
+    private void refresh(String selected,File tmp) throws Exception {
+        OnlineRequest page=OnlineRequest.publicCoverPage(app,site,bookUrl);
+        String expected=new JSONObject().put("name",title).put("coverUrl",selected).toString();
+        String found=OnlineParser.parse(app,"pageCover",expected,page.url,page.body).optString("coverUrl");
+        String fresh=OnlineRequest.coverUrl(page.url,found);
+        if(fresh.isEmpty() || loadingImage(fresh) || active()==null) throw new IOException("封面尚不可用");
+        OnlineRequest.downloadCover(app,new JSONObject(),fresh,tmp);
+    }
+
     private Bitmap download(String url,File path) {
         File tmp=null;
         try {
@@ -220,7 +253,16 @@ final class OnlineCovers {
             if(rule==null) return null;
             if(!directory.isDirectory() && !directory.mkdirs() && !directory.isDirectory()) return null;
             tmp=File.createTempFile("original-",".part",directory);
-            OnlineRequest.downloadCover(app,rule.coverOptions(),url,tmp);
+            if(loadingImage(url)) refresh(url,tmp);
+            else try { OnlineRequest.downloadCover(app,rule.coverOptions(),url,tmp); }
+            catch(IOException unavailable) {
+                if(unavailable instanceof InterruptedIOException || !url.equals(primary)) throw unavailable;
+                if(rule.publicReading) {
+                    if(OnlineRequest.retrySeconds(app,url)>0) throw unavailable;
+                    refreshPublic(rule,tmp);
+                } else if(!placeholder.isEmpty()) refresh(placeholder,tmp);
+                else throw unavailable;
+            }
             byte[] bytes=CoverImage.color(tmp);
             try(FileOutputStream out=new FileOutputStream(tmp)) { out.write(bytes); }
             // A rule or account may have changed during a slow request.

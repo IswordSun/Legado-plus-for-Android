@@ -12,6 +12,23 @@ import static org.legado.plus.Page.*;
 
 /** Keep the author roles and local portraits identical in About and Online update. */
 final class AppCredits {
+    private static final String PROJECT = "https://github.com/IswordSun/Legado-plus-for-Android";
+
+    private static TextView link(Page page,String text,String url) {
+        TextView view=page.label(text,14,GREEN,false);
+        view.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        view.setMinimumHeight(page.dp(48));
+        view.setOnClickListener(v -> {
+            try {
+                page.startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW,
+                        android.net.Uri.parse(url)));
+            } catch (android.content.ActivityNotFoundException e) {
+                new AlertDialog.Builder(page).setMessage(url).setPositiveButton("关闭",null).show();
+            }
+        });
+        return view;
+    }
+
     static LinearLayout header(Page page) {
         LinearLayout section=page.column(), title=page.row(), names=page.column();
         ImageView icon=new ImageView(page);
@@ -27,6 +44,10 @@ final class AppCredits {
         author(page,section,"本版开发者",R.drawable.developer_avatar,"Isword先生");
         page.gap(section,8);
         author(page,section,"LegadoBox 原作者",R.drawable.hide_on_bed_avatar,"Hide On Bed");
+        page.gap(section,12);
+        page.rule(section);
+        section.addView(link(page,PROJECT.substring("https://".length()),PROJECT),FULL,AUTO);
+        section.addView(link(page,"查看或反馈问题  ›",PROJECT+"/issues"),FULL,AUTO);
         return section;
     }
 

@@ -55,6 +55,19 @@ final class ReaderRecovery extends LinearLayout {
             host.loginThen(login,ok->{ if(ok && button==original) retry.run(); },actionAfterRecreation);
         });
         if(OnlineRequest.retrySeconds(host,address)>0) reason="书源限制了请求频率";
+        boolean preview=Online.PREVIEW.equals(reason) && OnlineRequest.publicPage(url) && OnlineRequest.readerPage(url);
+        if(preview) {
+            reason="官网已限制本章的网页阅读范围。试读内容不会保存为完整章节。";
+            action="查看原网页";
+            button=host.button(action,true,()->{
+                try {
+                    host.startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW,
+                            android.net.Uri.parse(url)).addCategory(android.content.Intent.CATEGORY_BROWSABLE));
+                } catch(android.content.ActivityNotFoundException | SecurityException noBrowser) {
+                    host.message("未找到可打开原网页的浏览器");
+                }
+            });
+        }
         if(opening) {
             ScrollView frame=new ScrollView(host);
             frame.setFillViewport(true);
@@ -62,7 +75,7 @@ final class ReaderRecovery extends LinearLayout {
             col.setGravity(Gravity.CENTER_VERTICAL);
             int pad=Math.max(host.dp(26),(host.getResources().getDisplayMetrics().widthPixels-host.dp(440))/2);
             col.setPadding(pad,host.dp(24),pad,host.dp(32));
-            col.addView(host.label(saved==null?"目录读取失败":"章节暂时无法打开",15,Page.GREEN,true));
+            col.addView(host.label(preview?"官网仅提供试读":saved==null?"目录读取失败":"章节暂时无法打开",15,Page.GREEN,true));
             host.gap(col,12);
             TextView headline=host.label(title,24,Page.INK,true);
             headline.setMaxLines(3);
@@ -72,6 +85,10 @@ final class ReaderRecovery extends LinearLayout {
             col.addView(host.label(reason,15,Page.SUB,false));
             host.gap(col,28);
             col.addView(button);
+            if(preview) {
+                host.gap(col,12);
+                col.addView(host.button("重试",false,retry));
+            }
             if(saved!=null) {
                 host.gap(col,12);
                 col.addView(host.button("查看已存章节",false,saved));

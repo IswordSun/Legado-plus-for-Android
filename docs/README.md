@@ -10,7 +10,7 @@
 | 导入、登录书源，追更和离线下载 | [书源、追更与下载](guides/online.md) |
 | 在「发现」里搜索图书与漫画 | [发现页图书与漫画](guides/discovery.md) |
 | 在手机和 Kindle 间同步书架、进度、字体与词典 | [WebDAV 与跨端续读](guides/sync.md) |
-| 连接 Kindle，传书、整理摘录或辅助登录 | [连接 Kindle 与书源助手](guides/kindle.md) |
+| 用手机协助 Kindle 登录书源 | [书源助手](guides/kindle.md) |
 
 ## 开发者入口
 

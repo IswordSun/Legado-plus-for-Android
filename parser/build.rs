@@ -20,7 +20,7 @@ fn main() {
     let out = PathBuf::from(env::var("OUT_DIR").unwrap());
     // Absolute paths preserve the shared HTML module's relative Jsoup import.
     let mut modules = String::new();
-    for name in ["html", "jsonpath", "rule_analyzer", "list", "web_auth"] {
+    for name in ["html", "jsonpath", "rule_analyzer", "list", "web_auth", "page_state", "public_reading"] {
         let path = engine
             .join(format!("rules/{name}.rs"))
             .canonicalize()
@@ -64,6 +64,7 @@ fn main() {
         "const RESPONSE_HELPERS: &str = include_str!({http:?});\n"
     ));
     println!("cargo:rerun-if-changed={}",engine.join("rules/script_library.rs").display());
+    println!("cargo:rerun-if-changed={}", engine.join("script_namespaces.js").display());
     let prelude = engine.join("rules/script_prelude.js");
     println!("cargo:rerun-if-changed={}", prelude.display());
     println!(

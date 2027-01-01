@@ -173,7 +173,7 @@ final class SourceManager {
         Catalog(Page page,State previous) throws Exception {
             sources=Sources.load(page);
             items=sources==previous.sources?previous.items:sources.items();
-            reviews=sources==previous.sources?previous.reviews:SourceReviews.collect(page,sources);
+            reviews=sources==previous.sources?previous.reviews:sources.reviews(page);
         }
     }
     private void reload() {
@@ -473,7 +473,7 @@ final class SourceManager {
         String q=state.query.trim().toLowerCase(Locale.ROOT);
         for(Item item:state.items) {
             if(state.filter!=0 && item.enabled!=(state.filter==1)) continue;
-            if(state.reviewMask!=0 && (state.reviews.getOrDefault(item.url,0)&state.reviewMask)!=state.reviewMask)
+            if(state.reviewMask!=0 && (SourceReviews.labels(state.reviews.getOrDefault(item.url,0))&state.reviewMask)!=state.reviewMask)
                 continue;
             if(state.group!=null) {
                 List<String> tags=tags(item);
@@ -524,6 +524,10 @@ final class SourceManager {
         hideKeyboard();
         remember();
         SourceRule rule=state.sources.rules.get(item.url);
+        if(item.web!=null) {
+            WebSourceActivity.open(p,state.account,item,"",true);
+            return;
+        }
         try { if(!rule.formLogin()) SourceSessions.address(p,rule); }
         catch(Online.Problem unsupported) {
             new AlertDialog.Builder(p).setTitle("此书源暂不支持本机登录")
@@ -552,16 +556,9 @@ final class SourceManager {
                 .putExtra("sourceCaption",item.name).putExtra("loginHost",item.loginHost),LOGIN);
     }
 
-    private TextView badge(String title) {
-        TextView label=p.line(title,11,GREEN,true);
-        label.setGravity(Gravity.CENTER);
-        label.setPadding(p.dp(6),p.dp(1),p.dp(6),p.dp(1));
-        label.setBackground(p.fill(SOFT,6));
-        return label;
-    }
-
     private final class Row extends LinearLayout {
-        final TextView initial,title,sub,kind,login,paragraph,chapter;
+        final TextView initial,title,sub,kind,login;
+        final SourceReviews.Badges badges;
         final Switch toggle;
         final CheckBox check;
         Item item;
@@ -580,13 +577,8 @@ final class SourceManager {
             text.addView(title,FULL,AUTO);
             p.gap(text,4);
             LinearLayout meta=p.row();
-            paragraph=badge("段评");
-            chapter=badge("章评");
-            for(TextView badge:new TextView[]{paragraph,chapter}) {
-                LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(AUTO,AUTO);
-                params.rightMargin=p.dp(4);
-                meta.addView(badge,params);
-            }
+            badges=new SourceReviews.Badges(p);
+            meta.addView(badges);
             p.add(meta,sub,0,AUTO,1);
             text.addView(meta,FULL,AUTO);
             p.add(info,text,0,AUTO,1);
@@ -636,16 +628,14 @@ final class SourceManager {
             initial.setBackground(p.fill(item.enabled?SOFT:LINE,14));
             initial.setTextColor(item.enabled?GREEN:SUB);
             title.setText(value.name);
-            sub.setText((value.group.isEmpty()?"":value.group+" · ")+site(value));
+            sub.setText((value.publicReading?"公开阅读 · ":value.group.isEmpty()?"":value.group+" · ")+site(value));
             check.setVisibility(state.selecting?VISIBLE:GONE);
             check.setChecked(state.selected.contains(value.url));
             getChildAt(0).setSelected(check.isChecked());
-            int reviews=preview?0:state.reviews.getOrDefault(item.url,0);
-            paragraph.setVisibility((reviews&SourceReviews.PARAGRAPH)!=0?VISIBLE:GONE);
-            chapter.setVisibility((reviews&SourceReviews.CHAPTER)!=0?VISIBLE:GONE);
+            badges.bind(preview?state.preview.reviewFlags(item,state.reviews):state.reviews.getOrDefault(item.url,0));
             boolean showLogin=!preview && !state.selecting && item.enabled && item.loginHost!=null;
             login.setVisibility(showLogin?VISIBLE:GONE);
-            boolean saved=showLogin && SourceSessions.saved(p,state.account,item);
+            boolean saved=item.web==null && showLogin && SourceSessions.saved(p,state.account,item);
             login.setText(saved?"管理登录":"登录");
             login.setContentDescription((saved?"管理登录 ":"登录 ")+name);
             toggle.setVisibility(preview || state.selecting?GONE:VISIBLE);
@@ -719,16 +709,32 @@ final class SourceManager {
         card.addView(p.label(item.group.isEmpty()?"未分组":item.group,15,GREEN,true));
         body.addView(card);
         int reviews=state.reviews.getOrDefault(item.url,0);
-        if(reviews!=0) {
-            LinearLayout badges=p.row();
-            p.gap(body,14);
-            for(int flag:new int[]{SourceReviews.PARAGRAPH,SourceReviews.CHAPTER}) {
-                if((reviews&flag)==0) continue;
-                badges.addView(badge(flag==SourceReviews.PARAGRAPH?"段评":"章评"));
-                p.gap(badges,8);
+        if(item.publicReading) {
+            p.gap(body,12);
+            body.addView(p.label("正文来自官网。仅供试读的章节会单独提示，不会保存为全文。"+
+                    ((reviews&SourceReviews.PARAGRAPH)!=0?"第三方段评仅供查看。":"")+
+                    "重新导入原书源可停用公开阅读。",15,SUB,false));
+        }
+        if(item.web!=null) {
+            p.gap(body,12);
+            body.addView(p.label("网页书源 · 在站点内阅读，登录仅用于本机。",14,SUB,false));
+            if(SourceSessions.saved(p,state.account,item)) {
+                body.addView(link("清除本机网页数据",()->{
+                    SourceSessions.clear(p,state.account,state.sources.rules.get(item.url));
+                    render();
+                    p.message("已清除本机网页数据");
+                }));
             }
-            badges.addView(p.label("书源支持的评论",13,SUB,false));
+        }
+        if(reviews!=0) {
+            SourceReviews.Badges badges=new SourceReviews.Badges(p);
+            badges.bind(reviews);
+            p.gap(body,14);
             body.addView(badges);
+            if(SourceReviews.pending(reviews)) {
+                p.gap(body,6);
+                body.addView(p.label("待适配表示书源提供了规则，当前版本还不能加载对应评论。",13,SUB,false));
+            }
         }
         p.gap(body,12);
         Switch toggle=new Switch(p);
@@ -745,7 +751,7 @@ final class SourceManager {
         p.rule(body);
         p.gap(body,18);
         boolean canLogin=item.loginHost!=null && item.enabled;
-        boolean saved=canLogin && SourceSessions.saved(p,state.account,item);
+        boolean saved=item.web==null && canLogin && SourceSessions.saved(p,state.account,item);
         if(item.enabled) {
             LinearLayout actions=p.row();
             if(canLogin) {
@@ -779,7 +785,7 @@ final class SourceManager {
             render();
         })));
         p.gap(body,12);
-        if(canLogin) body.addView(link("帮 Kindle 登录",()->helpKindle(item)),FULL,AUTO);
+        if(canLogin && item.web==null) body.addView(link("帮 Kindle 登录",()->helpKindle(item)),FULL,AUTO);
         TextView remove=link("删除书源",()->remove(Collections.singleton(item.url)));
         remove.setTextColor(Page.ERROR);
         body.addView(remove,FULL,AUTO);
@@ -880,7 +886,7 @@ final class SourceManager {
             remember();
             String json=state.draft;
             if(json.trim().isEmpty()) { input.setError("请填写书源 JSON");return; }
-            if(paste) run(()->state.sources.preview(json),this::confirm);
+            if(paste) run(()->state.sources.preview(json).withReviews(p),this::confirm);
             else {
                 String url=state.target.url;
                 commit(s->s.edit(p,url,json),true,"已保存书源规则");
@@ -931,7 +937,7 @@ final class SourceManager {
         run(()->{
             try(InputStream stream=p.getContentResolver().openInputStream(uri)) {
                 if(stream==null) throw new Dav.Problem("无法打开所选文件");
-                return state.sources.preview(stream);
+                return state.sources.preview(stream).withReviews(p);
             }
         },this::confirm);
     }
@@ -943,12 +949,15 @@ final class SourceManager {
     }
     private void preview() {
         Sources.Preview changes=state.preview;
-        top("导入预览","返回书源管理");
+        boolean binding=!changes.services.isEmpty();
+        top(binding?"公开阅读配置":"导入预览","返回书源管理");
         String summary="新增 "+changes.added+"   ·   更新 "+changes.updated+"   ·   未变 "+changes.unchanged;
         content.addView(p.label(summary,15,GREEN,true));
         p.gap(content,8);
-        content.addView(p.label((changes.updated>0?"将覆盖同网址的已有规则。":"")+
-                (shared()?"书源会同步至 WebDAV。":"")+"请确认来源可信且不含账号凭据。",14,SUB,false));
+        String notice=binding?"只读取官网公开章节，保留原书源。重新导入原文件可停用。\n"+
+                android.text.TextUtils.join("\n",changes.services)+"\n":
+                (changes.updated>0?"将覆盖同网址的已有规则。":"")+"请确认来源可信且不含账号凭据。";
+        content.addView(p.label(notice+(shared()?"书源会同步至 WebDAV。":""),14,SUB,false));
         p.gap(content,10);
         matches.clear();
         matches.addAll(changes.items);
@@ -958,8 +967,8 @@ final class SourceManager {
         p.add(content,review,FULL,0,1);
         if(changes.added+changes.updated==0)
             content.addView(p.button("完成",true,this::leave));
-        else content.addView(p.button(changes.updated>0?"确认覆盖":"确认导入",true,
-                ()->commit(s->s.apply(p,changes),false,"已导入 "+(changes.added+changes.updated)+" 个书源")));
+        else content.addView(p.button(binding?"启用公开阅读":changes.updated>0?"确认覆盖":"确认导入",true,
+                ()->commit(s->s.apply(p,changes),false,binding?"已启用公开阅读":"已导入 "+(changes.added+changes.updated)+" 个书源")));
         p.gap(content,12);
     }
 }

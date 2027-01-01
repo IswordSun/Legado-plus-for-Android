@@ -403,7 +403,7 @@ final class ReaderNotesPanel {
             TextView title=(TextView)row.getChildAt(0),note=(TextView)row.getChildAt(2);
             title.setText(item.kind()+" · "+(item.chapter()<0?"原章节不可用":item.title()));
             title.setTextColor(item.chapter()<0?Page.ERROR:GREEN);
-            ((TextView)row.getChildAt(1)).setText(quote(item).replace('\n',' '));
+            ((TextView)row.getChildAt(1)).setText(page.displayExcerpt(item.entry(),quote(item).replace('\n',' ')));
             note.setText(item.entry().note);
             note.setVisibility(item.entry().note.isEmpty()?View.GONE:View.VISIBLE);
             return row;
@@ -438,7 +438,8 @@ final class ReaderNotesPanel {
         boolean valid=selected.chapter()>=0 && !fromText;
         body.addView(page.label(valid || fromText?selected.title():"原章节不可用，仍可导出",15,valid || fromText?GREEN:Page.ERROR,true));
         page.gap(body,10);
-        TextView full=page.label(quote(selected),16,INK,false);
+        TextView full=page.label("",16,INK,false);
+        full.setText(page.displayExcerpt(selected.entry(),quote(selected)));
         full.setTextIsSelectable(true);
         full.setLineSpacing(page.dp(4),1);
         body.addView(full,FULL,AUTO);
@@ -515,7 +516,9 @@ final class ReaderNotesPanel {
         update.run();
         body.addView(page.label(selected==null?"选中的文字":selected.title(),14,GREEN,true));
         page.gap(body,6);
-        body.addView(page.label(selected==null?range.quote:quote(selected),15,SUB,false),FULL,AUTO);
+        TextView preview=page.label("",15,SUB,false);
+        preview.setText(page.displayExcerpt(selected==null?null:selected.entry(),selected==null?range.quote:quote(selected)));
+        body.addView(preview,FULL,AUTO);
     }
 
     private void confirmation(LinearLayout root) {
@@ -527,7 +530,8 @@ final class ReaderNotesPanel {
         LinearLayout body=body(root,false);
         body.addView(page.label(prompt,15,INK,false),FULL,AUTO);
         page.gap(body,10);
-        TextView preview=page.label(selected.entry().note.isEmpty()?quote(selected):selected.entry().note,14,SUB,false);
+        TextView preview=page.label("",14,SUB,false);
+        preview.setText(selected.entry().note.isEmpty()?page.displayExcerpt(selected.entry(),quote(selected)):selected.entry().note);
         preview.setMaxLines(3);
         preview.setEllipsize(TextUtils.TruncateAt.END);
         body.addView(preview,FULL,AUTO);

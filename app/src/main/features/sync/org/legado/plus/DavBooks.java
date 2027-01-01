@@ -118,6 +118,30 @@ final class DavBooks {
         throw new Dav.Problem("原书重名，已保留两个文件");
     }
 
+    // Resolve only through this app's index. Legacy folders, imports made
+    // outside the app and other bindings sharing a file are never removed.
+    void delete(Set<String> ids) throws Exception {
+        update(index->{
+            boolean changed=false;
+            Map<String,Integer> references=new HashMap<>();
+            for(Iterator<String> it=index.books.keys();it.hasNext();)
+                references.merge(index.books.getString(it.next()),1,Integer::sum);
+            for(JSONObject rows:new JSONObject[]{index.books,index.pending}) {
+                for(Iterator<String> it=rows.keys();it.hasNext();) {
+                    String hash=it.next();
+                    if(!ids.contains(Wire.bindingId("local://"+hash))) continue;
+                    if(rows==index.books) {
+                        String name=checked(rows.getString(hash));
+                        if(references.get(name)==1) dav.deleteOriginal(DavLayout.BOOKS+Uri.encode(name),hash);
+                    }
+                    it.remove();
+                    changed=true;
+                }
+            }
+            return changed;
+        });
+    }
+
     private void register(String hash,String file) throws Exception {
         update(idx->{
             if(idx.books.has(hash)) return false;

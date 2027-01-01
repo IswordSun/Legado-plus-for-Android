@@ -17,10 +17,14 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 final class Sources {
     static final class Item {
         final String url,name,group,version;
-        final boolean enabled;
+        final boolean enabled,publicReading;
+        final WebSource web;
         // null: no sign-in, empty: form, otherwise the expected web authorization host.
         final String loginHost;
-        Item(String url,String name,String group,boolean enabled,String loginHost,String version) {
+        Item(String url,String name,String group,boolean enabled,String loginHost,String version,WebSource web,
+             boolean publicReading) {
+            this.publicReading=publicReading;
+            this.web=web;
             this.url=url; this.name=name; this.group=group; this.enabled=enabled;
             this.loginHost=loginHost;
             this.version=version;
@@ -33,15 +37,33 @@ final class Sources {
     }
     static final class Preview {
         final int added,updated,unchanged;
+        final Set<String> services=new LinkedHashSet<>();
         final List<Item> items;
         private final Sources owner;
+        private Map<String,Integer> reviews=Collections.emptyMap();
+        Preview withReviews(Context app) {
+            reviews=SourceReviews.collect(app,changes.values());
+            return this;
+        }
+        int reviewFlags(Item item, Map<String,Integer> saved) {
+            return (changes.containsKey(item.url)?reviews:saved).getOrDefault(item.url,0);
+        }
         private final Map<String,SourceRule> changes=new LinkedHashMap<>();
         Preview(Sources owner,Map<String,SourceRule> imported) throws Exception {
             this.owner=owner;
             int count=0;
             List<Item> rows=new ArrayList<>();
+            boolean attaching=imported.values().iterator().next().companion;
+            if(attaching && imported.size()>64) throw invalid();
             for(SourceRule rule:imported.values()) {
+                if(rule.companion!=attaching) throw invalid();
                 SourceRule old=owner.rules.get(rule.item.url);
+                if(attaching) {
+                    if(old==null) continue;
+                    rule=old.attach(owner.app,rule,services);
+                } else if(rule.publicReading) {
+                    rule.readingJson(owner.app);
+                }
                 if(old!=null && old.version.equals(rule.version)) {
                     rows.add(old.item);
                     continue;
@@ -56,6 +78,7 @@ final class Sources {
                 changes.put(rule.item.url,normalized);
                 rows.add(normalized.item);
             }
+            if(attaching && rows.isEmpty()) throw new Dav.Problem("请先导入与公开阅读配置匹配的原书源");
             added=count;
             updated=changes.size()-count;
             unchanged=rows.size()-changes.size();
@@ -64,13 +87,25 @@ final class Sources {
     }
 
     private static Sources cached;
+    // One immutable snapshot per account and revision. No UI binding launches
+    // the parser, and the picker shares the manager's result.
+    private Map<String,Integer> reviews;
+    synchronized Map<String,Integer> reviews(Context app) {
+        if(reviews==null) reviews=SourceReviews.collect(app,rules.values());
+        return reviews;
+    }
     private final String account,storage;
     final Map<String,SourceRule> rules=new TreeMap<>();
     final Map<String,String> baseline=new TreeMap<>(),retired=new TreeMap<>();
     final Map<String,Change<Boolean>> edits=new TreeMap<>();
-    private Sources(String account,String storage) { this.account=account; this.storage=storage; }
+    private final Context app;
+    private Sources(Context c,String account,String storage) {
+        this.app=c.getApplicationContext();
+        this.account=account;
+        this.storage=storage;
+    }
     private Sources(Sources previous,String storage) {
-        this(previous.account,storage);
+        this(previous.app,previous.account,storage);
         rules.putAll(previous.rules);
         baseline.putAll(previous.baseline);
         edits.putAll(previous.edits);
@@ -306,7 +341,7 @@ final class Sources {
     }
     private static Sources read(Context c,String account,String id) throws Exception {
         AtomicFile file=file(c,id);
-        Sources state=new Sources(account,id);
+        Sources state=new Sources(c,account,id);
         try(FileInputStream raw=file.openRead()) {
             MessageDigest digest=MessageDigest.getInstance("SHA-256");
             DataInputStream in=new DataInputStream(new DigestInputStream(raw,digest));

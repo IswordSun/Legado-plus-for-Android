@@ -26,6 +26,8 @@ final class LocalFonts {
         return new File(c.getNoBackupFilesDir(),"reader-font-"+id);
     }
     static String name(Context c,int id) {
+        if(id==ReadingStyle.WENKAI) return "霞鹜文楷";
+        if(id==ReadingStyle.SOURCE_HAN) return "思源黑体";
         return id<ReadingStyle.FONTS.length?ReadingStyle.FONTS[id]:
                 prefs(c).getString("name"+id,"字体不可用");
     }
@@ -34,6 +36,8 @@ final class LocalFonts {
     }
     static List<Integer> ids(Context c) {
         List<Integer> ids=new ArrayList<>();
+        ids.add(ReadingStyle.WENKAI);
+        ids.add(ReadingStyle.SOURCE_HAN);
         int count=prefs(c).getInt("count",0);
         for(int i=0;i<ReadingStyle.FONTS.length+count;i++)
             if(i<ReadingStyle.FONTS.length || file(c,i).isFile()) ids.add(i);
@@ -42,7 +46,12 @@ final class LocalFonts {
     static Typeface face(Context c,int id) {
         Typeface hit=cache.get(id);
         if(hit!=null) return hit;
-        Typeface value=new Typeface.Builder(file(c,id)).build();
+        Typeface value=switch(id) {
+            case ReadingStyle.WENKAI -> new Typeface.Builder(c.getAssets(),"fonts/LXGWWenKai-Regular.ttf").build();
+            case ReadingStyle.SOURCE_HAN -> new Typeface.Builder(c.getAssets(),"fonts/SourceHanSansSC-Normal.otf")
+                    .setWeight(400).setItalic(false).build();
+            default -> new Typeface.Builder(file(c,id)).build();
+        };
         if(value!=null) cache.put(id,value);
         return value==null?Typeface.DEFAULT:value;
     }

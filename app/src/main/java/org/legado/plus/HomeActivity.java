@@ -21,13 +21,12 @@ import org.legado.plus.ShelfManager.Tile;
 import org.legado.plus.ShelfGroups.Group;
 
 public final class HomeActivity extends Page implements ProgressPanel.Reader {
-    private static final String[] TABS={"书架","发现","Kindle","我的"};
+    private static final String[] TABS={"书架","发现","我的"};
     private static final int PICK=2, ASSIST=3, CATALOG=4;
     private static final ExecutorService IO=Executors.newSingleThreadExecutor();
     private Books books;
     private List<Book> items;
     private SharedPreferences prefs;
-    private BoxHub devices;
     private LinearLayout root,body;
     private ListView shelf;
     private ShelfManager manager;
@@ -57,9 +56,9 @@ public final class HomeActivity extends Page implements ProgressPanel.Reader {
         manager=new ShelfManager(this,IO,state);
         view=new ShelfView(this,state);
         Sync.start(books);
-        devices=new BoxHub(this);
         if(state!=null) {
-            tab=state.getInt("tab");
+            tab=state.getInt("readerTab",0);
+            if(tab<0 || tab>=TABS.length) tab=0;
             first=state.getInt("first");
             offset=state.getInt("offset");
             if(tab==0 && state.containsKey("coverBook"))
@@ -71,9 +70,9 @@ public final class HomeActivity extends Page implements ProgressPanel.Reader {
             }
             if(tab==1 && state.containsKey("sources"))
                 sources=new SourceManager(this,state.getBundle("sources"));
-            if(tab==3 && state.containsKey("dashboard"))
+            if(tab==2 && state.containsKey("dashboard"))
                 dashboard=new ReadingDashboard(this,state.getBundle("dashboard"));
-            if(tab==3 && dashboard==null && getLastNonConfigurationInstance() instanceof ReaderThemePanel.State s)
+            if(tab==2 && dashboard==null && getLastNonConfigurationInstance() instanceof ReaderThemePanel.State s)
                 themes.restore(s);
         }
         pad=dp(getResources().getConfiguration().screenWidthDp<360 ? 16:21);
@@ -115,12 +114,9 @@ public final class HomeActivity extends Page implements ProgressPanel.Reader {
             getSystemService(android.net.ConnectivityManager.class).registerDefaultNetworkCallback(network);
             listening=true;
         } catch(RuntimeException unavailable) { listening=false; }
-        if(!loading) {
-            refresh();
-            devices.resumeReading(items);
-        }
+        if(!loading) refresh();
         Sync.request(this);
-        if(tab==3 && dashboard==null) themes.resume();
+        if(tab==2 && dashboard==null) themes.resume();
     }
     private void remember() {
         if(shelf!=null && shelf.getChildCount()>0) {
@@ -133,7 +129,7 @@ public final class HomeActivity extends Page implements ProgressPanel.Reader {
         manager.save(out);
         view.save(out);
         if(coverEditor!=null) coverEditor.save(out);
-        out.putInt("tab",tab);
+        out.putInt("readerTab",tab);
         out.putInt("first",first);
         out.putInt("offset",offset);
         if(sources!=null) out.putBundle("sources",sources.save());
@@ -158,7 +154,6 @@ public final class HomeActivity extends Page implements ProgressPanel.Reader {
             listening=false;
         }
         remember();
-        devices.stop();
         super.onPause();
     }
     @Override protected void onStop() {
@@ -172,13 +167,12 @@ public final class HomeActivity extends Page implements ProgressPanel.Reader {
         loading=false;
     }
     @Override protected void onDestroy() {
-        devices.close();
         if(updating!=null) updating.close();
         if(searchPage!=null && !isChangingConfigurations()) searchPage.close();
         super.onDestroy();
     }
     @Override public Object onRetainNonConfigurationInstance() {
-        if(tab==3 && dashboard==null) return themes.state();
+        if(tab==2 && dashboard==null) return themes.state();
         if(coverEditor!=null) return coverEditor.retain();
         if(searchPage!=null) return searchPage.retain();
         return sources==null ? null : sources.retain();
@@ -221,7 +215,6 @@ public final class HomeActivity extends Page implements ProgressPanel.Reader {
             return;
         }
         remember();
-        devices.stop();
         tab=index;
         refresh();
     }
@@ -232,7 +225,7 @@ public final class HomeActivity extends Page implements ProgressPanel.Reader {
         if(active && tab==0) refresh();
     }
 
-    private void refresh() {
+    void refresh() {
         shelf=null;
         if(coverEditor!=null) {
             if(coverEditor.show(root)) return;
@@ -305,8 +298,7 @@ public final class HomeActivity extends Page implements ProgressPanel.Reader {
             scroll.addView(body,FULL,AUTO);
             add(root,scroll,FULL,0,1);
             if(tab==1) discover();
-            if(tab==2) kindle();
-            if(tab==3) profile();
+            if(tab==2) profile();
         }
         rule(root);
         if(tab==0 && manager.selecting()) {
@@ -467,9 +459,7 @@ public final class HomeActivity extends Page implements ProgressPanel.Reader {
         body.setPadding(pad,dp(3),pad,dp(25));
         body.addView(featured(null));
         heading("更多添加方式");
-        option("refresh","WebDAV 同步","从云端同步书架和阅读进度",
-                ()->startActivity(new Intent(this,CloudActivity.class)));
-        option("Kindle","连接 Kindle","从设备书架取回原书",()->select(2));
+        option("wifi","Wi-Fi 传书","从电脑或其他设备导入书籍",this::wifiTransfer);
         option("search","在线搜书","从已启用的书源中查找",()->{
             tab=1;
             searchPage=new OnlineSearch(this,false);
@@ -681,13 +671,16 @@ public final class HomeActivity extends Page implements ProgressPanel.Reader {
         new AlertDialog.Builder(this).setTitle("移出《"+b.title+"》？")
             .setMessage(shared?"同步书架后，其他设备也会移出这本书。原文件、进度、书签和笔记会保留。":"移除本机的阅读副本和进度。手机上的原文件会保留。")
             .setPositiveButton("移出书架",(d,w)->{
+                if(shared) {
+                    try { CloudShelf.membership(this,b,true); }
+                    catch(IOException failure) { message(failure.getMessage()); return; }
+                }
                 first=offset=0;
                 SharedPreferences.Editor edit=prefs.edit();
                 if(!shared) edit.remove("offset:"+b.id);
                 if(b.id.equals(prefs.getString("last",""))) edit.remove("last");
                 edit.apply();
-                if(shared) CloudShelf.membership(this,b,true);
-                else books.remove(b);
+                if(!shared) books.remove(b);
                 refresh();
                 Sync.request(this);
             }).setNegativeButton("取消",null).show();
@@ -733,7 +726,6 @@ public final class HomeActivity extends Page implements ProgressPanel.Reader {
             return;
         }
         if(themes.result(request,result,data)) return;
-        if(devices.result(request,result,data)) return;
         if(coverEditor!=null && coverEditor.result(request,result,data)) return;
         if(sources!=null && sources.result(request,result,data)) return;
         if(request!=PICK || result!=RESULT_OK || data==null) return;
@@ -815,12 +807,6 @@ public final class HomeActivity extends Page implements ProgressPanel.Reader {
         if(loading && opening==request) request.preload(IO,books,b,chapter,
                 chapter>=0 && chapter!=b.chapter?0:prefs.getInt("offset:"+b.id,0));
     }
-    private void assistant(String action) {
-        Intent i=new Intent(this,org.legado.companion.MainActivity.class);
-        if(action!=null) i.setAction("org.legado.plus."+action);
-        startActivityForResult(i,ASSIST);
-    }
-
     private void heading(String title) {
         gap(body,20);
         body.addView(label(title,18,INK,true));
@@ -910,6 +896,8 @@ public final class HomeActivity extends Page implements ProgressPanel.Reader {
             sources=new SourceManager(this,null);
             refresh();
         });
+        option("scan","书源助手","扫码或输入访问码，协助 Kindle 登录书源",()->
+                startActivityForResult(new Intent(this,org.legado.companion.MainActivity.class),ASSIST));
         option("read","Z-Library","搜索电子书，下载到本机书架",()->catalog(false));
         option("grid","Kmoe 漫画","搜索漫画，选择分卷下载",()->catalog(true));
         option("file","站点下载记录","查看本机已下载的图书和漫画",()->{
@@ -920,27 +908,6 @@ public final class HomeActivity extends Page implements ProgressPanel.Reader {
     private void catalog(boolean comics) {
         if(!loading) startActivityForResult(new Intent(this,CatalogActivity.class)
                 .putExtra("comics",comics),CATALOG);
-    }
-
-    @Override public void onRequestPermissionsResult(int request,String[] permissions,int[] grants) {
-        super.onRequestPermissionsResult(request,permissions,grants);
-        devices.permission(request,grants);
-    }
-
-    void refreshBox() {
-        if(active && tab==2) refresh();
-    }
-
-    private void kindle() {
-        devices.render(body);
-        heading("书源助手");
-        option("scan","扫描配对码","登录 Kindle 书源，也可辅助授权或伴读",()->assistant("SCAN"));
-        option("grid","手动配对","输入书源登录页的地址和 8 位访问码",()->assistant("MANUAL"));
-        heading("跨端同步");
-        int pending=0;
-        for(Book book:items) if(book.cloudState==3) pending++;
-        option("refresh","WebDAV 同步",pending==0?"同步书架、阅读进度、书签和笔记":pending+" 本书的阅读进度待确认",
-                ()->startActivity(new Intent(this,CloudActivity.class)));
     }
 
     private void profile() {
@@ -969,7 +936,7 @@ public final class HomeActivity extends Page implements ProgressPanel.Reader {
         });
         heading("云端同步");
         DavAccount account=DavAccount.get(this);
-        option("Kindle","WebDAV",account.id.isEmpty()?"未连接":account.httpBlocked()?"HTTP 已关闭":account.auto?"自动同步":"手动同步",
+        option("refresh","WebDAV",account.id.isEmpty()?"未连接":account.httpBlocked()?"HTTP 已关闭":account.auto?"自动同步":"手动同步",
             ()->startActivity(new Intent(this,CloudActivity.class)));
         heading("阅读偏好");
         option("tune","外观",appearance.theme().title+" · "+appearance.mode().title,

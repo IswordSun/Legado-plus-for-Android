@@ -2,7 +2,7 @@
 
 **Legado plus for Android** · 在手机上读本地书、搜书和下载连载，也能与 [Kindle](https://github.com/IswordSun/Legado-plus-for-Kindle) 同步书架和进度。
 
-**[下载 v0.1.5 APK](https://github.com/IswordSun/Legado-plus-for-Android/releases/download/v0.1.5/Legado-plus-for-Android-v0.1.5-arm64-v8a.apk)** · Android 8+ ARM64 · [更新说明](docs/releases/0.1.5.md)
+**[下载 v0.1.6 APK](https://github.com/IswordSun/Legado-plus-for-Android/releases/download/v0.1.6/Legado-plus-for-Android-v0.1.6-arm64-v8a.apk)** · Android 8+ ARM64 · [更新说明](docs/releases/0.1.6.md)
 
 基于 [LegadoBox](https://github.com/jun3chou/LegadoBox) 开发，由 [Isword先生](https://github.com/IswordSun) 独立维护。感谢原作者 **[Hide On Bed（@jun3chou）](https://github.com/jun3chou)** 和上游贡献者。[来源与修改说明](NOTICE.md)
 
@@ -41,10 +41,10 @@
 
 开启自动同步和书架同步后，支持的本地原书也会上传。自备字体和离线词典默认关闭，可分别开启并[按需下载](docs/guides/sync.md#字体与词典按需同步)。
 
-**局域网直连（可选）**　在 Kindle 上运行 LegadoBox，两端连入同一可信 Wi-Fi，从手机底部「Kindle」页[连接设备](docs/guides/kindle.md#从-kindle-接着读)，就能传书、遥控翻页或[整理 Kindle 摘录](docs/guides/kindle.md#从-kindle-整理笔记)。
+**书源与授权**　应用不内置书源。部分规则需另行导入[公开阅读配置](docs/guides/online.md#公开阅读配置)。协助 Kindle 登录请用「发现 → 书源助手」。
 
 ## 文档与许可
 
-[使用指南](docs/README.md) · [图书与漫画](docs/guides/discovery.md#从发现页下载图书与漫画) · [离线导出](docs/guides/online.md#把缓存的连载导出为-epub-或-txt) · [书源助手](docs/guides/kindle.md#用手机登录-kindle-书源开发版) · [跨端同步](docs/guides/sync.md#和-kindle-共用书架)
+[使用指南](docs/README.md) · [图书与漫画](docs/guides/discovery.md#从发现页下载图书与漫画) · [离线导出](docs/guides/online.md#把缓存的连载导出为-epub-或-txt) · [书源助手](docs/guides/kindle.md#用手机登录-kindle-书源) · [跨端同步](docs/guides/sync.md#和-kindle-共用书架)
 
 [项目结构](app/README.md) · [构建与测试](docs/development/README.md#构建和本地验证) · [历史版本](https://github.com/IswordSun/Legado-plus-for-Android/releases) · [AGPL-3.0-only](LICENSE) · [上游项目与致谢](NOTICE.md)

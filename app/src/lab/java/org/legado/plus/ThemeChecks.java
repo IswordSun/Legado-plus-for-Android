@@ -191,6 +191,29 @@ final class ThemeChecks {
         };
         var store=isolated.getSharedPreferences("reader-typography",Context.MODE_PRIVATE);
         try {
+            store.edit().clear().apply();
+            ReadingStyle fresh=ReadingStyle.load(isolated);
+            require(fresh.font()==ReadingStyle.WENKAI && fresh.face(isolated)!=Typeface.DEFAULT,"bundled face");
+            require(fresh.save(isolated) && fresh.equals(ReadingStyle.load(isolated)),"bundled face round trip");
+            require(ReadingStyle.FONTS.length==4,"stable imported font ids");
+            ReadingStyle han=ReadingStyle.preset(0,ReadingStyle.SOURCE_HAN);
+            require(han.face(isolated)!=Typeface.DEFAULT && !han.face(isolated).equals(fresh.face(isolated)),"full companion face");
+            require(han.save(isolated) && han.equals(ReadingStyle.load(isolated)),"companion round trip");
+            require(!OnlineFont.sourceHanNormal(new byte[0]),"empty web font");
+            byte[] name="SourceHanSansSC-Normal".getBytes(java.nio.charset.StandardCharsets.UTF_16BE);
+            byte[] header=new byte[46+name.length];
+            java.nio.ByteBuffer bf=java.nio.ByteBuffer.wrap(header);
+            bf.putShort(4,(short)1).putInt(12,0x6e616d65).putInt(20,28).putInt(24,header.length-28);
+            bf.putShort(30,(short)1).putShort(32,(short)18).putShort(34,(short)3);
+            bf.putShort(40,(short)6).putShort(42,(short)name.length);
+            System.arraycopy(name,0,header,46,name.length);
+            require(OnlineFont.sourceHanNormal(header),"web face name");
+            for(int i=0;i<header.length;i++)
+                require(!OnlineFont.sourceHanNormal(java.util.Arrays.copyOf(header,i)),"truncated web name table");
+            bf.putShort(44,(short)-1);
+            require(!OnlineFont.sourceHanNormal(header),"out of bounds web name");
+            bf.putShort(44,(short)0).putInt(20,Integer.MAX_VALUE);
+            require(!OnlineFont.sourceHanNormal(header),"out of bounds name table");
             store.edit().clear().putString("current","2,0,19,0,5,6,22,26,8,1,0")
                     .putString("slot-0","1,0,16,0,3,3,14,14,38,1,1")
                     .putString("slot-1","2,0,26,2,7,9,22,51,8,1,0")

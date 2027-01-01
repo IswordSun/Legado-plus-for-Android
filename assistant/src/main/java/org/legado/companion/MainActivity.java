@@ -177,7 +177,7 @@ public final class MainActivity extends Activity {
         art.setBackground(box(0xffe8efe7,0));
         add(art,192,32);
         if(selectedSource==null) {
-            text("连接 Kindle",30,INK,24,true);
+            text("书源助手",30,INK,24,true);
             text("连接同一可信 Wi-Fi。在 Kindle 上打开书源登录页，选择「手机登录」后扫码。",16,MUTED,10,false);
         } else {
             text("登录 Kindle 书源",24,INK,22,true);

@@ -20,6 +20,7 @@ import static org.legado.plus.Page.*;
 final class ReaderPassagePanel {
     interface Commit { void save(int start,int end,boolean note); }
     private final ReaderSlice.Passage passage;
+    private final CharSequence displayed;
     private final BreakIterator chars=BreakIterator.getCharacterInstance();
     private final ScrollView scroll;
     private final TextView preview,shorter,longer,count;
@@ -39,8 +40,9 @@ final class ReaderPassagePanel {
         return p.forward()?chars.following(i):chars.preceding(i);
     }
 
-    ReaderPassagePanel(Page host,Dialog dialog,ReaderSlice.Passage p,int first,Commit commit) {
+    ReaderPassagePanel(BookActivity host,Dialog dialog,ReaderSlice.Passage p,int first,Commit commit) {
         passage=p;
+        displayed=host.displayExcerpt(null,p.text());
         chars.setText(p.text());
         minimum=edge=first;
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
@@ -136,8 +138,10 @@ final class ReaderPassagePanel {
 
     private void render(boolean follow) {
         String text=passage.text();
-        SpannableString ink=new SpannableString(text);
-        ink.setSpan(new BackgroundColorSpan(Page.night?0xff325846:0xffbce4d6),from(),to(),Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        SpannableString ink=new SpannableString(displayed);
+        int highlight=Page.night?0xff325846:0xffbce4d6;
+        ink.setSpan(new BackgroundColorSpan(highlight),from(),to(),Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        if(displayed instanceof Spanned) CompanionGlyphs.decorate(ink,from(),to(),highlight,false);
         preview.setText(ink);
         count.setText(text.codePointCount(from(),to())+" 字");
         shorter.setEnabled(edge!=minimum);

@@ -20,7 +20,7 @@ final class ReaderOpening extends LinearLayout {
     final long started;
     // Carry at most a few lines through the activity switch. Never put book
     // text in an Intent, saved state, preferences or the task's history.
-    private record Sample(long start,String id,int chapter,int offset,String text) {}
+    private record Sample(long start,String id,int chapter,int offset,CharSequence text) {}
     private static WeakReference<Sample> pending=new WeakReference<>(null);
     private Sample sample;
     private volatile boolean closed;
@@ -97,8 +97,14 @@ final class ReaderOpening extends LinearLayout {
         io.execute(()->{
             if(closed) return;
             try {
-                String text=convert(new ProgressPreview(books,book).opening(chapter,offset));
-                if(text.isEmpty()) return;
+                // Take the excerpt and the face from one local snapshot. A
+                // missing cached font must never flash private-use characters.
+                var doc=books.openingPage(book,chapter);
+                String raw=new ProgressPreview(books,book).opening(chapter,offset,doc);
+                if(raw.isEmpty() || closed) return;
+                OnlineFont font=book.online==null?null:
+                        OnlineFont.prepare(getContext(),doc,ReadingStyle.load(getContext()));
+                CharSequence text=convert(raw,font);
                 post(()->{
                     if(getParent()==null) return;
                     sample=new Sample(started,id,chapter,offset,text);
@@ -126,8 +132,9 @@ final class ReaderOpening extends LinearLayout {
                 last.chapter==chapter && last.offset==offset) excerpt.setText(last.text);
     }
 
-    String convert(String text) throws IOException {
-        return simplified && !text.isEmpty()?Lexicon.readerText(getContext(),text):text;
+    CharSequence convert(String text,OnlineFont font) throws IOException {
+        String value=simplified && !text.isEmpty()?Lexicon.readerText(getContext(),text):text;
+        return font==null?value:font.display(value);
     }
 
     void remotePosition() {
@@ -135,7 +142,7 @@ final class ReaderOpening extends LinearLayout {
         status.setText("正在读取云端进度对应的章节…");
     }
 
-    void showText(String text) {
+    void showText(CharSequence text) {
         status.setText("正在排版…");
         excerpt.setText(text);
     }

@@ -9,6 +9,8 @@ android {
         .sortedBy { it.name }
     sourceSets.getByName("main").java.srcDirs(features)
     sourceSets.getByName("main").jniLibs.srcDir(rootProject.file(".build/parser/jniLibs"))
+    // Keep the bundled reading faces memory-mappable on first open.
+    androidResources { noCompress += listOf("ttf", "otf") }
     packaging.jniLibs {
         useLegacyPackaging = true
         keepDebugSymbols += "**/libplus*.so"
@@ -17,8 +19,8 @@ android {
         applicationId = "org.legado.plus"
         minSdk = 26
         targetSdk = 35
-        versionCode = 7
-        versionName = "0.1.5"
+        versionCode = 8
+        versionName = "0.1.6"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -35,4 +37,8 @@ val buildParser by tasks.registering(Exec::class) {
     workingDir = rootProject.projectDir
     commandLine("bash", "parser/build.sh", providers.gradleProperty("plusAbi").orElse("arm64-v8a").get())
 }
-tasks.named("preBuild").configure { dependsOn(buildParser) }
+val checkSourceAssets by tasks.registering(Exec::class) {
+    workingDir = rootProject.projectDir
+    commandLine("python3", "scripts/check_source_assets.py")
+}
+tasks.named("preBuild").configure { dependsOn(buildParser, checkSourceAssets) }

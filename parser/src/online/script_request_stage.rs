@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! Only the source's own search template and header can supply request code.
+//! Only the source's own search, detail template and header can supply request code.
 //! URLs scraped from other pages never become programs.
 use super::super::{Result, INVALID, LARGE, SCRIPT};
 use super::{login_form, url_script, Input, Scripts, RESPONSE_HELPERS};
@@ -163,6 +163,10 @@ pub(in super::super) fn run(
             }
             anyhow::ensure!(!url.trim().is_empty() && url.len() <= 1024 * 1024);
             result["link"] = Value::String(url);
+        } else if let Some(link) = values["detail"].as_str() {
+            let template = source["ruleSearch"]["bookUrl"].as_str().unwrap_or_default();
+            let resolved = url_script::decorate_detail(template, link, &mut eval)?;
+            result["link"] = Value::String(resolved);
         }
         if let Some(raw) = source["header"].as_str() {
             let header = raw.trim();

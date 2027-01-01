@@ -440,7 +440,8 @@ final class OfflineQueue {
                 } catch(IOException fault) {
                     failed++;
                     consecutive++;
-                    if(error.isEmpty()) error=fault instanceof Online.Problem ? fault.getMessage() : "章节未能保存，请检查存储";
+                    if(Online.PREVIEW.equals(fault.getMessage())) error=Online.PREVIEW;
+                    else if(error.isEmpty()) error=fault instanceof Online.Problem ? fault.getMessage() : "章节未能保存，请检查存储";
                 }
                 OnlineRequest.check();
                 synchronized(OfflineQueue.this) {
@@ -449,7 +450,7 @@ final class OfflineQueue {
                     save(e,false);
                 }
                 if(transfer.refusal!=null) throw transfer.refusal;
-                if(consecutive>=3) break;
+                if(consecutive>=3 || Online.PREVIEW.equals(error)) break;
             }
             validate();
             if(failed>0) throw new Online.Problem(error);

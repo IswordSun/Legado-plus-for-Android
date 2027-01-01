@@ -108,7 +108,10 @@ final class ProgressPreview {
 
     String opening(int index,int offset) throws IOException {
         if(index<0 || index>=book.linearCount || book.fixed(index)) return "";
-        var doc=store.openingPage(book,index);
+        return opening(index,offset,store.openingPage(book,index));
+    }
+
+    String opening(int index,int offset,org.json.JSONObject doc) throws IOException {
         if(doc==null && (book.rich || book.online!=null)) return "";
         return describe(index,doc).opening(offset);
     }

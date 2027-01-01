@@ -35,6 +35,12 @@
 
 各第三方组件保留原作者的版权声明及各自的许可条款。
 
+## 正文字体
+
+[霞鹜文楷 Regular 1.522](https://github.com/lxgw/LxgwWenKai/tree/061398910b550e1c68a302b4641aaf0e20bbf3ae) 由 LXGW 基于 Klee One 制作。随应用提供未修改的 TTF，保留[版权声明及 SIL Open Font License 1.1 全文](app/src/main/assets/fonts/LXGW-WenKai-OFL.txt)。
+
+[思源黑体 Source Han Sans SC Normal 2.002](https://github.com/adobe-fonts/source-han-sans/releases/tag/2.002R) 由 Adobe 发布，随应用提供未修改的 OTF，用于与同款网页字形配套排版。见[版权声明及 SIL Open Font License 1.1 全文](app/src/main/assets/fonts/SourceHanSans-OFL.txt)。
+
 ## 扩展区汉字
 
 Legado Rare Han 是 GlyphWiki Project 的 HanaMinB 字体子集，按 Hanazono Font License 使用。见[字体来源与许可](app/src/main/assets/fonts/LegadoRareHan-NOTICE.txt)。两端共用 Kindle 工程的 `scripts/subset-rare-han.py` 生成的字库。

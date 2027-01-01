@@ -7,6 +7,10 @@ import android.content.Intent;
 final class Entry {
     static final boolean TRANSFER_LOOPBACK = true;
 
+    // Optional loopback fixtures for imported multi-origin reading profiles.
+    // The test supplies exact hostnames in the disposable lab app's private directory.
+    private static volatile java.util.Set<String> readingHosts=java.util.Collections.emptySet();
+
     // Preserve the source URL for the parser while exercising the real request
     // path against generated pages. The lab network gate still requires loopback.
     static java.net.URL sourceEndpoint(java.net.URL url) throws java.io.IOException {
@@ -14,6 +18,9 @@ final class Entry {
                 || "i9-static.jjwxc.net".equals(url.getHost()))
                 && "https".equals(url.getProtocol()) && url.getPort()==-1)
             return new java.net.URL("http://127.0.0.1:18937/"+url.getHost()+url.getFile());
+        if(readingHosts.contains(url.getHost()) && "https".equals(url.getProtocol()) &&
+                url.getPort()==-1 && url.getUserInfo()==null)
+            return new java.net.URL("http://127.0.0.1:18938/"+url.getHost()+url.getFile());
         return url;
     }
 
@@ -38,6 +45,16 @@ final class Entry {
     }
 
     static void launch(Activity home, Intent intent) {
+        java.io.File hosts=new java.io.File(home.getFilesDir(),"public-reading-hosts");
+        readingHosts=java.util.Collections.emptySet();
+        if(hosts.isFile() && hosts.length()<=4096) {
+            try {
+                java.util.Set<String> valid=new java.util.HashSet<>();
+                for(String line:java.nio.file.Files.readAllLines(hosts.toPath()))
+                    if(line.matches("[a-z0-9.-]{1,253}")) valid.add(line);
+                readingHosts=valid;
+            } catch(java.io.IOException ignored) { /* network gate still requires loopback */ }
+        }
         DavReplay.launch(home);
         String code = intent.getStringExtra("labPair");
         intent.removeExtra("labPair");

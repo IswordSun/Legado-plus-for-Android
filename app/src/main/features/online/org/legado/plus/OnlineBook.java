@@ -15,7 +15,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 final class OnlineBook {
     static final int MAX_CHAPTER=2*1024*1024;
     private static final int MAX_TOC=16*1024*1024;
-    final String source,sourceName,sourceUrl,bookUrl,tocUrl,catalog,coverVersion,coverUrl,coverFallback;
+    final String title,source,sourceName,sourceUrl,bookUrl,tocUrl,catalog,coverVersion,coverUrl,coverFallback,coverPlaceholder;
     private final String id;
     private final File directory;
     private final int count;
@@ -29,12 +29,14 @@ final class OnlineBook {
     OnlineBook(File books,String id,JSONObject row) throws JSONException {
         this.id=id;
         directory=new File(books,Wire.digest(id)+".online");
+        title=row.optString("title");
         source=row.getString("source");
         sourceName=row.optString("sourceName");
         sourceUrl=row.getString("sourceUrl");
         coverVersion=row.optString("coverVersion");
         coverUrl=row.optString("coverUrl");
         coverFallback=row.optString("coverFallback");
+        coverPlaceholder=row.optString("coverPlaceholder");
         bookUrl=row.getString("bookUrl");
         tocUrl=row.getString("tocUrl");
         count=row.getInt("count");
@@ -273,14 +275,34 @@ final class OnlineBook {
         }
     }
 
+    // Before the access flag was checked, a two-paragraph web preview had a
+    // valid text checksum too. Only revalidate that legacy cache shape, never
+    // classify a chapter by length or modify the files on a failed refresh.
+    private boolean needsAccessCheck(String url,String value) {
+        if(value.length()>768 || !url.contains("/reader/")) return false;
+        boolean special=false;
+        for(int i=0;i<value.length() && !special;i++) special=OnlineFont.special(value.charAt(i));
+        if(!special || value.getBytes(UTF_8).length>768 || !OnlineRequest.readerPage(url)) return false;
+        int lines=0;
+        for(String line:value.split("\n")) if(!line.trim().isEmpty()) lines++;
+        if(lines!=2) return false;
+        JSONObject meta=visualData(url,value);
+        return meta!=null && meta.has("webFontHash") && !meta.optBoolean("accessChecked");
+    }
+
+    private String usable(File cache,String url) {
+        String text=cached(cache);
+        return text!=null && needsAccessCheck(url,text)?null:text;
+    }
+
     String read(Context c,int chapter,boolean network) throws IOException {
         String url=link(chapter);
         File cache=chapterFile(url);
-        String value=cached(cache);
+        String value=usable(cache,url);
         if(!network || value!=null && !pending.containsKey(cache)) return value;
         acquire(cache);
         try {
-            value=cached(cache);
+            value=usable(cache,url);
             if(value!=null) return value;
             JSONObject chapterData=new Online(c).chapter(this,url);
             value=chapterData.optString("text");
@@ -331,15 +353,20 @@ final class OnlineBook {
     File image(String key) { return new File(directory,key+".pic"); }
 
     boolean hasTextFile(int chapter) throws IOException {
-        return chapterFile(link(chapter)).exists();
+        String url=link(chapter);
+        File cache=chapterFile(url);
+        if(!cache.exists()) return false;
+        // An intact pre-upgrade preview is pending a check, not a damaged download.
+        String text=cached(cache);
+        return text==null || !needsAccessCheck(url,text);
     }
 
     JSONObject document(Context c,int chapter) throws IOException {
         return metadata(c,chapter,read(c,chapter,true));
     }
 
-    JSONObject metadata(Context c,int chapter,String value) throws IOException {
-        File extra=visual(link(chapter));
+    private JSONObject visualData(String url,String value) {
+        File extra=visual(url);
         JSONObject doc=null;
         if(extra.isFile()) {
             try {
@@ -351,6 +378,11 @@ final class OnlineBook {
                 }
             } catch(IOException | JSONException damaged) { /* Keep the verified prose readable. */ }
         }
+        return doc;
+    }
+
+    JSONObject metadata(Context c,int chapter,String value) throws IOException {
+        JSONObject doc=visualData(link(chapter),value);
         try {
             if(doc==null) doc=new JSONObject().put("canRefresh",true);
             else if(doc.has("illustrations") && OnlineArt.changed(c,this,doc)) {

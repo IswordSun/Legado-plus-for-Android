@@ -12,6 +12,7 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 struct Source {
     book_source_url: String,
     rule_review: Value,
+    js_lib: Value,
 }
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -51,16 +52,23 @@ pub(super) fn capabilities(base: &str, raw: Value) -> (u8, Value) {
 }
 
 pub(super) fn run(stage: &str, raw: &str, query: &str, response: &str) -> Result<Value> {
-    let (book_source_url, raw_rule): (String, Value) = serde_json::from_str(raw)?;
+    let (book_source_url, raw_rule, js_lib) = match serde_json::from_str::<(String,Value,Value)>(raw) {
+        Ok(values) => values,
+        Err(_) => { let (url, rule) = serde_json::from_str(raw)?; (url, rule, Value::Null) }
+    };
     let (flags, rule_review) = capabilities(&book_source_url, raw_rule);
     let source = Source {
         book_source_url,
         rule_review,
+        js_lib,
     };
     if query.is_empty() {
         return Ok(json!({"flags":flags}));
     }
     let q: Query = serde_json::from_str(query)?;
+    if !rules::valid_reading_pair(&source.rule_review, &q.book, &q.chapter) {
+        return Err("mismatched public book or chapter".into());
+    }
     let need = if q.summary || q.paragraph > 0 {
         PARAGRAPH
     } else {
@@ -78,7 +86,7 @@ pub(super) fn run(stage: &str, raw: &str, query: &str, response: &str) -> Result
     }
     if q.summary {
         if let Some(data) = page {
-            return source.counts(data, &q.body);
+            return source.counts(data, &q);
         }
         return source.plan(field(&source.rule_review, "reviewSummaryUrl"), &q, 0, "");
     }
@@ -166,29 +174,6 @@ fn paragraphs(body: &str, space: fn(char) -> bool) -> impl Iterator<Item = (usiz
         offset += line[trimmed.len()..].encode_utf16().count();
         (!trimmed.is_empty()).then(|| (end, trimmed.trim_start_matches(space)))
     })
-}
-
-fn id(raw: &str, kind: &str) -> String {
-    let Ok(url) = Url::parse(raw) else {
-        return String::new();
-    };
-    let named = url
-        .query_pairs()
-        .find(|(key, _)| key.eq_ignore_ascii_case(kind));
-    let generic = url
-        .query_pairs()
-        .find(|(key, _)| key.eq_ignore_ascii_case("id"));
-    named
-        .or(generic)
-        .map(|(_, v)| v.to_string())
-        .unwrap_or_else(|| {
-            url.path()
-                .trim_end_matches('/')
-                .rsplit('/')
-                .next()
-                .unwrap_or("")
-                .to_owned()
-        })
 }
 
 fn encoded(s: &str) -> String {
@@ -388,6 +373,12 @@ impl Source {
         let chapter = &q.chapter;
         let book = &q.book;
         let page = q.page;
+        let context = rules::ReviewPage { book, chapter, library: self.js_lib.as_str().unwrap_or("") };
+        if let Some(query) = context.endpoint(&self.book_source_url, template, index, data, page)? {
+            let mut plan = json!({"url":query.url.as_str(), "publicOrigin":self.book_source_url});
+            if let Some(body) = query.json { plan["queryJson"] = Value::String(body); }
+            return Ok(plan);
+        }
         let full =
             template.starts_with("{{chapterUrl}}") || template.starts_with("{{chapter.url}}");
         let chapter_value = if full {
@@ -399,9 +390,10 @@ impl Source {
             ("{{chapterUrl}}", chapter_value.clone()),
             ("{{chapter.url}}", chapter_value),
             ("{{bookUrl}}", encoded(book)),
-            ("{{bookId}}", encoded(&id(book, "bookId"))),
-            ("{{chapterId}}", encoded(&id(chapter, "chapterId"))),
+            ("{{bookId}}", encoded(&rules::resource_id(book, "bookId"))),
+            ("{{chapterId}}", encoded(&rules::resource_id(chapter, "chapterId"))),
             ("{{page}}", page.to_string()),
+            ("{{offset}}", rules::offset(&self.rule_review, template, q.reply.is_some(), page)),
             ("{{paraIndex}}", index.to_string()),
             ("{{paragraphId}}", encoded(data)),
             ("{{paraData}}", encoded(data)),
@@ -425,7 +417,11 @@ impl Source {
                 return Err("unsafe origin".into());
             }
         }
-        Ok(json!({"url":url.as_str()}))
+        let mut plan = json!({"url":url.as_str()});
+        if self.rule_review.get("publicReadingSite").is_some() {
+            plan["publicReading"] = Value::Bool(true);
+        }
+        Ok(plan)
     }
     fn origin(&self) -> usize {
         if self.rule_review["indexBase"] == 0 {
@@ -435,9 +431,10 @@ impl Source {
         }
     }
 
-    fn counts(&self, raw: &str, body: &str) -> Result<Value> {
+    fn counts(&self, raw: &str, q: &Query) -> Result<Value> {
+        let body = q.body.as_str();
         let r = &self.rule_review;
-        let json: Value = serde_json::from_str(raw)?;
+        let json = rules::response(raw.as_bytes())?;
         let lines = field(r, "summaryParagraphsRule");
         if !lines.is_empty() {
             let parts = rows(&json, lines)?;
@@ -459,7 +456,7 @@ impl Source {
                 return Err("paragraph count mismatch".into());
             }
         }
-        let selected = rows(&json, field(r, "summaryListRule"))?;
+        let computed = rules::ReviewPage { book: &q.book, chapter: &q.chapter, library: self.js_lib.as_str().unwrap_or("") }.summary(r, &json)?;
         let mut result = BTreeMap::new();
         let mut add = |key: &str, count: &str, data: String| {
             if let (Ok(n), Ok(c)) = (key.parse::<usize>(), count.parse::<u32>()) {
@@ -478,16 +475,20 @@ impl Source {
                 }
             }
         };
-        if r["summaryMap"] == true {
+        if let Some(rows) = computed {
+            for [key,count,data] in rows { add(&key,&count,data); }
+        } else if r["summaryMap"] == true {
+            let selected = rows(&json, field(r,"summaryListRule"))?;
             let map = selected
                 .first()
                 .and_then(|v| v.as_object())
                 .ok_or("invalid paragraph counts")?;
             for (k, v) in map {
-                add(k, &number(v).unwrap_or(0).to_string(), String::new());
+                let (count, data) = rules::map_entry(r, v, string);
+                add(k, &count, data);
             }
         } else {
-            for row in selected {
+            for row in rows(&json, field(r, "summaryListRule"))? {
                 add(
                     &string(row, field(r, "summaryParagraphIndexRule")),
                     &string(row, field(r, "summaryCountRule")),
@@ -574,7 +575,7 @@ impl Source {
         } else {
             (parent_url, selector, parent)
         };
-        let by_page = template.contains("{{page}}");
+        let by_page = rules::paged(template);
 
         let Some(raw) = response else {
             return self.plan(template, q, index, &key);
@@ -597,18 +598,8 @@ impl Source {
                 }
             }
         }
-        let per_page = if by_page {
-            let size = if is_reply {
-                r["replyPageSize"].as_u64()
-            } else {
-                None
-            };
-            size.or_else(|| r["pageSize"].as_u64())
-                .unwrap_or(20)
-                .clamp(1, 100) as usize
-        } else {
-            20
-        };
+        let per_page = rules::page_size(r, template, is_reply);
+        let mut paging = (None, None);
         let limit = per_page;
         let skip = (page as usize - 1) * per_page;
         let start = if by_page { 0 } else { skip };
@@ -650,7 +641,10 @@ impl Source {
                 }
             }
         } else {
-            let root: Value = serde_json::from_str(raw)?;
+            let root = rules::response(raw.as_bytes())?;
+            if para && !is_reply && by_page {
+                paging = rules::detail_paging(r, &root)?;
+            }
             let mut all = rows(&root, selector)?;
             if !is_reply && para && r["detailMap"] == true {
                 all = all
@@ -661,8 +655,14 @@ impl Source {
                     .unwrap_or_default();
             }
             count = all.len();
-            for row in all.into_iter().skip(start).take(limit) {
-                if let Some(mut item) = fields.json(row) {
+            let visible = &all[start.min(count)..start.saturating_add(limit).min(count)];
+            let bodies = rules::ReviewPage { book: &q.book, chapter: &q.chapter, library: self.js_lib.as_str().unwrap_or("") }.bodies(fields.body, visible)?;
+            for (i, row) in visible.iter().copied().enumerate() {
+                let parsed = match &bodies {
+                    Some(text) => comment(string(row, fields.author), text[i].clone(), string(row, fields.time)),
+                    None => fields.json(row),
+                };
+                if let Some(mut item) = parsed {
                     if threaded {
                         let children = rows(row, reply_list)?;
                         attach_replies(
@@ -687,12 +687,13 @@ impl Source {
             return Err("review body did not match".into());
         }
 
+        let (flag, total) = paging;
         let more = if by_page {
-            count >= per_page
+            count > 0 && flag.unwrap_or_else(|| total.map_or(count >= per_page, |n| skip + count < n as usize))
         } else {
             count > skip + per_page
         };
         Ok(json!({"items":items,"more":more,"batchSize":per_page,
-            "total":if by_page{None}else{Some(count)}}))
+            "total":if by_page {total.map(|n| n as usize)} else {Some(count)}}))
     }
 }

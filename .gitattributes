@@ -1,3 +1,5 @@
 # Preserve patch context and shell line endings across platforms.
 parser/shared/engine/*.patch text eol=lf -whitespace
 *.sh text eol=lf
+# Preserve the original upstream font notices.
+app/src/main/assets/fonts/*-OFL.txt -whitespace

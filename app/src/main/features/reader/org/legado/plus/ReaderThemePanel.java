@@ -32,7 +32,7 @@ final class ReaderThemePanel {
     private final Actions actions;
     private final ReadingStyle[] slots=new ReadingStyle[3];
     private final TextView[] choices=new TextView[PRESETS.length+slots.length];
-    private final boolean wide,narrow;
+    private final boolean wide,narrow,webSourceHan;
     private Dialog dialog;
     private ScrollView settings;
     private TextView summary,font,first,second;
@@ -47,6 +47,7 @@ final class ReaderThemePanel {
     ReaderThemePanel(Page page,Actions actions) {
         this.page=page;
         this.actions=actions;
+        webSourceHan=page instanceof BookActivity reader && reader.usesWebSourceHan();
         var c=page.getResources().getConfiguration();
         wide=c.screenWidthDp>=530 && c.screenWidthDp>c.screenHeightDp;
         int width=wide?(int)(Math.min(820,c.screenWidthDp-24)*.58f)-42:Math.min(550,c.screenWidthDp-24)-32;
@@ -223,13 +224,17 @@ final class ReaderThemePanel {
         themeRow(body,true);
         LinearLayout fonts=page.row();
         fonts.setMinimumHeight(page.dp(50));
-        page.add(fonts,page.label("正文字体",15,INK,false),0,AUTO,1);
+        page.add(fonts,page.label(webSourceHan?"默认字体":"正文字体",15,INK,false),0,AUTO,1);
         font=page.line("",15,GREEN,true);
         font.setMaxWidth(page.dp(narrow?108:164));
         fonts.addView(font,AUTO,AUTO);
         fonts.addView(new Glyph(page,"next",GREEN,16),page.dp(24),page.dp(42));
         page.action(fonts,null,live(()->go(Step.FONT)));
         body.addView(fonts,FULL,AUTO);
+        if(webSourceHan) {
+            body.addView(page.label("本章使用思源黑体，默认字体用于普通正文",13,SUB,false),FULL,AUTO);
+            page.gap(body,8);
+        }
         size=new Slider(body,"字号",12,42);
         weight=new Slider(body,"加粗",0,6);
         line=new Slider(body,"行间距",0,24);
@@ -405,7 +410,9 @@ final class ReaderThemePanel {
     }
 
     private void refreshSample() {
-        summary.setText((theme<0?"自选排版":name(theme))+"  ·  "+LocalFonts.name(page,draft.font())+"  ·  "+draft.size()+" 号");
+        String label=webSourceHan && step!=Step.FONT?"本章  ·  思源黑体":
+                (theme<0?"自选排版":name(theme))+"  ·  "+LocalFonts.name(page,draft.font());
+        summary.setText(label+"  ·  "+draft.size()+" 号");
         preview();
     }
 
@@ -420,6 +427,7 @@ final class ReaderThemePanel {
 
     private void paragraph(TextView text,String value) {
         draft.applyTo(text);
+        if(webSourceHan && step!=Step.FONT) text.setTypeface(draft.weighted(LocalFonts.face(page,ReadingStyle.SOURCE_HAN)));
         SpannableString line=new SpannableString(value);
         if(draft.indent()) {
             int indent=Math.round(2*text.getTextSize());
@@ -460,7 +468,7 @@ final class ReaderThemePanel {
 
     private void fonts(LinearLayout body) {
         LinearLayout tools=page.row();
-        page.add(tools,page.label("TTF、OTF、TTC · 最大 64 MiB",13,SUB,false),0,AUTO,1);
+        page.add(tools,page.label(webSourceHan?"为普通正文选择字体":"TTF、OTF、TTC · 最大 64 MiB",13,SUB,false),0,AUTO,1);
         tools.addView(link("导入字体",GREEN,actions::importFont));
         body.addView(tools,FULL,AUTO);
         fontList=page.column();
@@ -477,9 +485,14 @@ final class ReaderThemePanel {
         row.setPadding(page.dp(10),page.dp(8),page.dp(10),page.dp(8));
         row.setMinimumHeight(page.dp(54));
         page.add(row,page.line(name,16,INK,false),0,AUTO,1);
+        // Put imports just after the bundled faces and system default. New
+        // imports should be visible even after reopening a short phone panel.
+        if(id>=ReadingStyle.FONTS.length) {
+            View generic=fontList.findViewWithTag(1);
+            fontList.addView(row,generic==null?-1:fontList.indexOfChild(generic),new LinearLayout.LayoutParams(FULL,AUTO));
+        } else fontList.addView(row,FULL,AUTO);
         if(LocalFonts.isSupplement(name)) {
             row.addView(page.line("竖排补字",14,SUB,false),AUTO,AUTO);
-            fontList.addView(row,FULL,AUTO);
             return;
         }
         TextView example=page.line(narrow?"山水 Aa":"山水 Aa 123",18,GREEN,false);
@@ -487,7 +500,6 @@ final class ReaderThemePanel {
         row.addView(example,AUTO,AUTO);
         selectRow(row,id==draft.font());
         page.action(row,name,live(()->chooseFont(id)));
-        fontList.addView(row,FULL,AUTO);
     }
 
     private String describe(ReadingStyle style) {

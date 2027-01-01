@@ -294,6 +294,15 @@ final class CloudCovers {
         Sync.request(c);
     }
 
+    static synchronized void forget(Context c,String account,String url,String id) throws IOException {
+        SharedPreferences p=index(c,account);
+        String old=p.getString("value:"+id,"");
+        if(!p.edit().remove(url).remove("value:"+id).remove("original:"+id).remove("revision:"+id)
+                .remove("pending:"+id).commit()) throw new IOException("无法清理封面");
+        release(c,account,p,old);
+        CACHE.remove("embedded:"+url);
+    }
+
     // Called under the same lock as the ledger update. Two books may share one PNG.
     static void release(Context c,String account,SharedPreferences p,String old) {
         if(old.isEmpty()) return;

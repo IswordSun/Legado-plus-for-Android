@@ -17,7 +17,7 @@ final class ParagraphBadges {
     private final Paint ink=new Paint(Paint.ANTI_ALIAS_FLAG);
     private final int gap,pad,size,touch;
     private final ArrayList<Badge> badges=new ArrayList<>();
-    private JSONObject summary;
+
     private String chapter,document;
     private ReaderSlice slice;
     private TextView prose;
@@ -49,7 +49,7 @@ final class ParagraphBadges {
     }
 
     void bind(TxtPosition page,ReaderSlice slice,TextView prose) {
-        if(summary!=null && (!page.chapter.equals(chapter) || !page.document.equals(document))) show(null);
+        if(!matches(page)) show(null);
         chapter=page.chapter;
         document=page.document;
         this.slice=slice;
@@ -57,11 +57,12 @@ final class ParagraphBadges {
         drawn++;
     }
 
-    JSONObject summary() { return summary; }
+    boolean matches(TxtPosition page) {
+        return page.chapter.equals(chapter) && page.document.equals(document);
+    }
     boolean available() { return slice!=null; }
 
     void show(JSONObject data) {
-        summary=data;
         badges.clear();
         JSONArray marks=data==null?null:data.optJSONArray("marks");
         for(int i=0;marks!=null && i<marks.length();i++) {
@@ -74,7 +75,7 @@ final class ParagraphBadges {
 
     void draw(Canvas canvas) {
         drawn++;
-        if(summary==null || slice==null || prose.getLayout()==null) return;
+        if(badges.isEmpty() || slice==null || prose.getLayout()==null) return;
         Layout layout=prose.getLayout();
         scrollY=viewport.getScrollY();
         int top=viewport.getPaddingTop()+prose.getTop()+prose.getTotalPaddingTop();
@@ -113,7 +114,7 @@ final class ParagraphBadges {
     }
 
     JSONObject hit(float x,float y) {
-        if(summary==null || slice==null || scrollY!=viewport.getScrollY() || !viewport.insidePage(y)) return null;
+        if(badges.isEmpty() || slice==null || scrollY!=viewport.getScrollY() || !viewport.insidePage(y)) return null;
         Badge nearest=null;
         float distance=Float.MAX_VALUE;
         for(Badge badge:badges) {

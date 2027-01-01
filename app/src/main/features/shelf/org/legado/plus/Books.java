@@ -394,7 +394,7 @@ final class Books {
         if (!row.optString("source").equals(info.optString("source")) ||
                 !row.optString("bookUrl").equals(info.optString("bookUrl"))) row.remove("intro");
         storeIntro(row,info);
-        for(String key:new String[]{"source","sourceName","sourceUrl","coverVersion","bookUrl","tocUrl","author","coverUrl","coverFallback"})
+        for(String key:new String[]{"source","sourceName","sourceUrl","coverVersion","bookUrl","tocUrl","author","coverUrl","coverFallback","coverPlaceholder"})
             row.put(key,info.optString(key));
         row.put("title",info.getString("name")).put("format","online");
     }
@@ -747,6 +747,31 @@ final class Books {
     // Keep cloud metadata, home offsets and annotations outside this local cache.
     void expire(Book b) {
         if (b.temporary) discard(b, true);
+    }
+
+    // Unlike eviction, a confirmed deletion must not seed progress when
+    // the same file is later imported again. Touch only app-owned paths.
+    void purge(String url) throws IOException {
+        synchronized(shelf) {
+            if(Sync.active(url)) throw new Dav.Problem("请先关闭正在阅读的书籍");
+            OfflineQueue.get(app).remove(url);
+            for(String ext:new String[]{".publication",".online"}) {
+                File dir=file(url,ext);
+                if(dir.exists()) {
+                    Publication.delete(dir);
+                    if(dir.exists()) throw new IOException("无法清理图书副本");
+                }
+            }
+            for(String ext:new String[]{".v2",".txt",""}) Files.deleteIfExists(file(url,ext).toPath());
+            SharedPreferences.Editor update=home.edit();
+            for(String prefix:new String[]{"offset:","saved-chapter:","saved-opened:","saved-percent:","embedded-cover:"})
+                update.remove(prefix+url);
+            if(url.equals(home.getString("last",""))) update.remove("last");
+            if(!update.commit() || !shelf.edit().remove(url).commit()) throw new IOException("无法保存删除结果");
+        }
+        synchronized(Marks.class) {
+            if(!Marks.store(app).edit().remove(url).commit()) throw new IOException("无法删除批注");
+        }
     }
 
     void remove(Book b) {

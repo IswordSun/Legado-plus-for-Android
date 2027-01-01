@@ -14,11 +14,13 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 final class SourceRule {
     private static final int MAX_RULES=16384;
     final Sources.Item item;
-    final boolean webAuthorization;
+    static final String PUBLIC="legadoPlusPublicReading", ATTACH="legadoPlusAttach";
+    final boolean webAuthorization,publicReading,companion;
+    private volatile String readingView;
     final String key,version,file;
     final byte[] bytes;
     private final int start,end;
-    private final Span header,linkPattern,search,review,login;
+    private final Span header,linkPattern,search,review,login,library;
     private String coverHeader,coverVersion;
     // Resolved only by an explicit login or online request, never on import.
     volatile String scriptOrigin;
@@ -31,11 +33,14 @@ final class SourceRule {
         this.bytes=bytes;
         this.start=start;
         this.end=end;
+        publicReading=item.publicReading;
+        companion=fields.containsKey(ATTACH);
         header=fields.get("header");
         login=fields.get("loginUrl");
         Span auth=fields.get("loginWebAuth");
         webAuthorization=auth!=null && bytes[auth.start]!='n';
         review=fields.get("ruleReview");
+        library=fields.get("jsLib");
         linkPattern=fields.getOrDefault("bookUrlPattern",fields.get("ruleBookUrlPattern"));
         search=fields.getOrDefault("searchUrl",fields.get("ruleSearchUrl"));
     }
@@ -44,10 +49,44 @@ final class SourceRule {
     void write(OutputStream out) throws IOException { out.write(bytes,start,size()); }
 
     // Include the site for Kindle's built-in review providers, even without ruleReview.
-    String reviewSpec() {
+    String reviewSpec(android.content.Context app,boolean reading) throws IOException {
+        if(publicReading) {
+            try {
+                org.json.JSONObject review=new org.json.JSONObject(readingJson(app)).optJSONObject("ruleReview");
+                return review==null?null:"["+Wire.quote(item.url)+","+review+"]";
+            } catch(JSONException e) { throw new Online.Problem("公开段评配置无效"); }
+        }
         if(review==null && !item.url.toLowerCase(Locale.ROOT).contains("jjwxc.net")) return null;
         String raw=review==null?"null":new String(bytes,review.start,review.size(),UTF_8);
+        // The source picker only needs the flags. Include inline helpers
+        // when parsing comments, never download a library in this path.
+        if(reading && library!=null && library.size()<=262144 && bytes[library.start]=='"' &&
+                (raw.contains("<js>") || raw.contains("@js:")))
+            raw+=","+new String(bytes,library.start,library.size(),UTF_8);
         return "["+Wire.quote(item.url)+","+raw+"]";
+    }
+
+    // This projection is used only in the reader. Keep the imported JSON,
+    // including its library, intact for editing, re-import and WebDAV.
+    String readingJson(android.content.Context app) throws IOException {
+        if(!publicReading) return json();
+        String view=readingView;
+        if(view==null) {
+            try { readingView=view=OnlineParser.parse(app,"publicReading",json(),"","").toString(); }
+            catch(OnlineParser.Problem error) { throw new Online.Problem(error.getMessage()); }
+        }
+        return view;
+    }
+
+    SourceRule attach(android.content.Context app,SourceRule patch,Set<String> services) throws Exception {
+        org.json.JSONObject profile=OnlineParser.parse(app,"publicAttach",json(),"",patch.json()).getJSONObject("profile");
+        for(String key:new String[]{"search","website","comments"}) {
+            if(!profile.isNull(key)) services.add((key.equals("search")?"书名检索":key.equals("website")?"目录与正文":"只读段评")+
+                    "  "+android.net.Uri.parse(profile.getString(key)).getHost());
+        }
+        if(!profile.isNull("font"))
+            services.add("网页字体  "+android.net.Uri.parse(profile.getJSONObject("font").getString("url")).getHost());
+        return replace(Collections.singletonMap(PUBLIC,profile.toString().getBytes(UTF_8)));
     }
 
     private static String loginHost(boolean form,String action) {
@@ -89,7 +128,7 @@ final class SourceRule {
     synchronized String coverVersion() {
         if(coverVersion!=null) return coverVersion;
         coverHeader="";
-        if(header!=null && bytes[header.start]!='n') {
+        if(!publicReading && header!=null && bytes[header.start]!='n') {
             if(header.size()>65536) return "";
             // The span was already validated as a string in read(). Android's
             // document reader rejects a single scalar outside its enclosing object.
@@ -142,6 +181,16 @@ final class SourceRule {
     private static void check(boolean ok) throws JSONException {
         if(!ok) throw new JSONException("Invalid source rule");
     }
+    private static final String PROFILES="legadoPlusPublicProfiles";
+    // A separate document shape makes older readers reject this file instead
+    // of treating the profiles as replacement sources with no selectors.
+    private static boolean isProfileBundle(byte[] raw,int start,int end) throws IOException {
+        try(JsonReader peek=reader(raw,start,end)) {
+            if(peek.peek()!=JsonToken.BEGIN_OBJECT) return false;
+            peek.beginObject();
+            return peek.hasNext() && PROFILES.equals(peek.nextName());
+        }
+    }
     static Map<String,SourceRule> parse(byte[] raw,int start,int end,boolean cloud) throws Exception {
         check(end-start>0 && end-start<=ShelfDocument.LIMIT);
         Cursor cursor=new Cursor(raw,start,end);
@@ -149,6 +198,14 @@ final class SourceRule {
             cursor.p+=3;
         Map<String,SourceRule> rules=new LinkedHashMap<>();
         try(JsonReader in=reader(raw,start,end)) {
+            boolean bundled=!cloud && isProfileBundle(raw,start,end);
+            if(bundled) {
+                in.beginObject();
+                cursor.take('{');
+                check(PROFILES.equals(in.nextName()));
+                cursor.key();
+                check(in.peek()==JsonToken.BEGIN_ARRAY);
+            }
             boolean many=cloud || in.peek()==JsonToken.BEGIN_ARRAY;
             if(many) {
                 if(cloud) in.beginObject(); else in.beginArray();
@@ -162,7 +219,8 @@ final class SourceRule {
                     cursor.key();
                 }
                 SourceRule rule=read(in,cursor,null);
-                check(!cloud || rule.item.url.equals(url));
+                check(rule.companion==bundled && (!cloud || rule.item.url.equals(url)));
+                if(bundled) check(rules.size()<64 && !rule.publicReading);
                 if(rules.put(rule.item.url,rule)!=null) throw new Dav.Problem("同一批书源中有重复网址，请核对后再导入");
                 check(rules.size()<=MAX_RULES);
                 if(!many) break;
@@ -170,6 +228,11 @@ final class SourceRule {
             if(many) {
                 if(cloud) in.endObject(); else in.endArray();
                 cursor.take(cloud?'}':']');
+            }
+            if(bundled) {
+                check(!rules.isEmpty() && !in.hasNext());
+                in.endObject();
+                cursor.take('}');
             }
             cursor.space();
             check(cursor.p==end && in.peek()==JsonToken.END_DOCUMENT);
@@ -198,7 +261,11 @@ final class SourceRule {
             Span value=cursor.value();
             fields.put(key,value);
             JsonToken type=in.peek();
-            if(type==JsonToken.NULL) { in.nextNull(); continue; }
+            if(type==JsonToken.NULL) {
+                check(!key.equals(ATTACH) && !key.equals(PUBLIC));
+                in.nextNull();
+                continue;
+            }
             switch(key) {
                 case "bookSourceName": name=text(in,value,65536); break;
                 case "bookSourceUrl": url=text(in,value,4096); break;
@@ -222,6 +289,9 @@ final class SourceRule {
                 case "ruleSearch": case "ruleExplore": case "ruleBookInfo":
                 case "ruleToc": case "ruleContent": case "ruleReview":
                     ruleObject(in,key); break;
+                case PUBLIC: case ATTACH:
+                    check(type==JsonToken.BEGIN_OBJECT && value.size()<=16384);
+                    in.skipValue(); break;
                 case "jsLib":
                     check(type==JsonToken.STRING || type==JsonToken.BEGIN_OBJECT || type==JsonToken.BEGIN_ARRAY);
                     in.skipValue(); break;
@@ -286,7 +356,18 @@ final class SourceRule {
             md.update((byte)0);
         }
         boolean active=enabled!=null?enabled:!Boolean.FALSE.equals(legacy);
-        Sources.Item item=new Sources.Item(url,name,group,active,loginHost(form,login),Wire.hex(md.digest()));
+        WebSource web=null;
+        Span spec=fields.get("legadoPlusWeb");
+        if(spec!=null && cursor.raw[spec.start]!='n') {
+            Span search=fields.get("searchUrl");
+            check(!form && spec.size()<=16384 && search!=null && search.size()<=16384);
+            org.json.JSONObject options=new org.json.JSONObject(new String(cursor.raw,spec.start,spec.size(),UTF_8));
+            String template=(String)new org.json.JSONTokener(new String(cursor.raw,search.start,search.size(),UTF_8)).nextValue();
+            web=new WebSource(url,template,login,options.optString("libraryUrl"),
+                    options.optString("shelfUrl"),options.optInt("desktopWidth",0));
+        }
+        Sources.Item item=new Sources.Item(url,name,group,active,loginHost(form,login),
+                Wire.hex(md.digest()),web,fields.containsKey(PUBLIC));
         return new SourceRule(item,binding,cursor.raw,start,cursor.p,fields);
     }
     private static void hashValue(MessageDigest md,JsonReader in,boolean optional,int depth) throws Exception {

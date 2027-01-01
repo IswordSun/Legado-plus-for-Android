@@ -405,6 +405,26 @@ final class Dav {
         return verified(path,hash,size,out,true);
     }
     boolean verified(String path,String hash,long limit,OutputStream out,boolean exact) throws IOException {
+        return verify(path,hash,limit,out,exact,null);
+    }
+    // Never trust a filename as proof of ownership. Verify streamed bytes,
+    // then condition DELETE on the same version, including Nutstore's bare tag.
+    void deleteOriginal(String path,String hash) throws IOException {
+        if(!path.startsWith(DavLayout.BOOKS) || !hash.matches("[a-f0-9]{64}")) throw new DifferentFile();
+        String[] tag=new String[1];
+        if(!verify(path,hash,1L<<32,null,false,tag)) return;
+        HttpURLConnection c=connect(path);
+        try {
+            c.setRequestMethod("DELETE");
+            c.setRequestProperty("If-Match",tag[0]);
+            int code=c.getResponseCode();
+            if(code==404 || code==204 || code==200) return;
+            if(code==412) throw new Problem("云端原书已变化，未删除，请重新同步");
+            check(code);
+            throw new Problem("云端尚未确认删除，请重新同步");
+        } finally { c.disconnect(); }
+    }
+    private boolean verify(String path,String hash,long limit,OutputStream out,boolean exact,String[] tag) throws IOException {
         long remaining=limit;
         HttpURLConnection c=connect(path);
         try {
@@ -412,6 +432,7 @@ final class Dav {
             if(missing(c,code)) return false;
             check(code);
             if(code!=200) throw new Problem("服务器没有返回完整文件");
+            if(tag!=null) tag[0]=validator(c);
             long length=c.getContentLengthLong();
             if(length>limit || (exact && length>=0 && length!=limit)) throw new DifferentFile();
             java.security.MessageDigest md=TxtIndex.sha256();

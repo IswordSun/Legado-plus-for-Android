@@ -138,16 +138,28 @@ fn affinity(raw: &str, target: &Url) -> u8 {
     }
 }
 
-fn matches(pattern: &str, url: &str) -> Option<bool> {
+fn whole_pattern(pattern: &str) -> Option<Regex> {
     if pattern.is_empty() || pattern.len() > LINK_LIMIT {
         return None;
     }
     // Use the linear regex engine, never the Java compatibility backtracker.
-    let regex = RegexBuilder::new(&format!(r"\A(?:{pattern})\z"))
+    RegexBuilder::new(&format!(r"\A(?:{pattern})\z"))
         .size_limit(512 * 1024)
         .dfa_size_limit(128 * 1024)
         .build()
-        .ok()?;
+        .ok()
+}
+
+// Unlike ranking pasted links, switching from list to detail parsing requires
+// an exact match against the entire final URL, including any query string.
+pub(super) fn search_is_detail(source: &Value, url: &str) -> bool {
+    let pattern = source.get("bookUrlPattern").unwrap_or(&source["ruleBookUrlPattern"]);
+    pattern.as_str().map(str::trim).and_then(whole_pattern)
+        .is_some_and(|re| re.is_match(url))
+}
+
+fn matches(pattern: &str, url: &str) -> Option<bool> {
+    let regex = whole_pattern(pattern)?;
     let full = |s: &str| regex.find(s).is_some_and(|m| m.range() == (0..s.len()));
     Some(full(url) || url.split_once('?').is_some_and(|(base, _)| full(base)))
 }

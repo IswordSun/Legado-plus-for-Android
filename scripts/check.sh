@@ -107,9 +107,10 @@ if [[ -n "$plus" ]]; then
     classpath="$classpath:$work/webkit.jar"
     bash "$plus/parser/build.sh" "${PLUS_ABI:-arm64-v8a}"
     app="$plus/app/src/main"
+    python3 "$repo/scripts/check_source_assets.py"
     python3 "$repo/scripts/check-manifest.py" "$work/AndroidManifest.xml" "$mode"
     aapt2 compile --dir "$app/res" -o "$work/plus.zip"
-    resources=(-A "$app/assets" --extra-packages org.legado.companion:org.legado.plus "$work/plus.zip")
+    resources=(-0 ttf -0 otf -A "$app/assets" --extra-packages org.legado.companion:org.legado.plus "$work/plus.zip")
     add_module_sources "$plus/app"
 fi
 aapt2 compile --dir "$work/res" -o "$work/res.zip"
@@ -127,7 +128,7 @@ if [[ -n "$plus" ]]; then
     tests="$plus/app/src/test/java/org/legado/plus"
     javac -encoding UTF-8 --release 17 -cp "$work/classes:$android" -d "$work/tests" "$tests/"*.java
     for test in DavEndpointTest CatalogLinkTest BoxAddressTest BoxNotesTest BoxShelfTest \
-                ReadingClockTest GroupDataTest ChapterMatchTest; do
+                ReadingClockTest GroupDataTest ChapterMatchTest WebSourceTest; do
         java -cp "$work/classes:$work/tests:$android" "org.legado.plus.$test"
     done
 fi
@@ -144,6 +145,7 @@ if [[ "$mode" = lab || -n "$phone" ]]; then
     zipalign -P 16 -f 4 "$work/base.zip" "$work/aligned.apk"
 fi
 if [[ -n "$phone" ]]; then
+    python3 "$repo/scripts/check_source_assets.py" "$work/aligned.apk"
     output="$plus/.build/android-plus/phone"
     mkdir -p "$output"
     apksigner sign --ks "$PLUS_KEYSTORE" --ks-pass "file:$PLUS_PASSWORD_FILE" \

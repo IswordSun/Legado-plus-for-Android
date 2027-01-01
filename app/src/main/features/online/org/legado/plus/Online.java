@@ -11,6 +11,7 @@ import org.legado.plus.Books.Book;
 /** Snapshot for one search. Network and parser work runs off the UI thread.
  * Check the live account and rule before using a result from an earlier screen. */
 final class Online {
+    static final String PREVIEW="本章网页仅提供试读，请在原站查看全文";
     static class Problem extends IOException {
         Problem(String description) { super(description); }
     }
@@ -23,14 +24,35 @@ final class Online {
         account=DavAccount.get(app).id;
         snapshot=Sources.load(app);
     }
+    Map<String,Integer> reviewLabels() { return snapshot.reviews(app); }
     List<Sources.Item> enabled() {
         List<Sources.Item> choices=snapshot.items();
         choices.removeIf(item->!item.enabled);
         return choices;
     }
+    // Compute on the search IO thread, using the same snapshot as the picker.
+    // An explicit selection always takes its own binding, including aliases.
+    List<Sources.Item> combinedSearch(List<Sources.Item> choices) {
+        List<Sources.Item> combined=new ArrayList<>();
+        Set<String> routes=new HashSet<>();
+        for(Sources.Item item:choices) {
+            if(item.web!=null) continue;
+            if(item.publicReading) {
+                try {
+                    String raw=snapshot.rules.get(item.url).readingJson(app);
+                    String route=new JSONObject(raw).getString("legadoPlusPublicRoute");
+                    if(!route.isEmpty() && !routes.add(route)) continue;
+                } catch(IOException | JSONException invalid) {
+                    // Preserve the per-source error instead of hiding a malformed rule.
+                }
+            }
+            combined.add(item);
+        }
+        return combined;
+    }
     List<SourceRule> linkRules() {
         List<SourceRule> rules=new ArrayList<>();
-        for(SourceRule rule:snapshot.rules.values()) if(rule.item.enabled) rules.add(rule);
+        for(SourceRule rule:snapshot.rules.values()) if(rule.item.enabled && rule.item.web==null) rules.add(rule);
         return rules;
     }
     JSONObject linkInfo(SourceRule source,String url) throws IOException {
@@ -44,6 +66,7 @@ final class Online {
         if(!account.equals(DavAccount.get(app).id)) throw new Problem("账号已更改，请重新搜索");
         SourceRule current=Sources.load(app).rules.get(url), old=snapshot.rules.get(url);
         if(current==null) throw new Problem("缺少对应书源，请先导入或同步书源");
+        if(current.item.web!=null) throw new Problem("请在网页书源中阅读");
         if(!current.item.enabled) throw new Problem("书源已停用，请在书源管理中启用");
         if(old==null || !current.version.equals(old.version) || !current.binding().equals(old.binding()))
             throw new Problem("书源已更新，请重新搜索");
@@ -62,10 +85,11 @@ final class Online {
         return parse(r,stage,raw,response,null);
     }
     private JSONObject parse(SourceRule r,String stage,String raw,OnlineRequest response,
-                                    String nextChapter) throws IOException {
+                                    String context) throws IOException {
         OnlineRequest.check();
         try {
-            return SourceScriptState.parse(app,account,r,stage,raw,response.url,response.body,nextChapter);
+            if(r.publicReading) return OnlineParser.parse(app,stage,raw,response.url,response.body,context);
+            return SourceScriptState.parse(app,account,r,stage,raw,response.url,response.body,context);
         } catch(Problem problem) { throw problem; }
         catch(OnlineParser.Problem invalid) {
             throw new Problem(invalid.getMessage());
@@ -94,7 +118,7 @@ final class Online {
         SourceRule r=rule(sourceUrl);
         if(keyword.trim().isEmpty() || keyword.length()>256 || page<1) throw new Problem("请输入书名或作者");
         try {
-            String raw=r.json();
+            String raw=r.readingJson(app);
             JSONObject rule=new JSONObject(raw);
             String target=field(rule,"searchUrl");
             if(target.isEmpty()) target=field(rule,"ruleSearchUrl");
@@ -112,17 +136,30 @@ final class Online {
                 rows.put(hit);
             }
             rule(sourceUrl);
-            return new JSONObject().put("items",rows).put("hasMore",rows.length()>0 && OnlineRequest.paged(target));
+            return new JSONObject().put("items",rows).put("hasMore",
+                    rows.length()>0 && result.optBoolean("hasMore",true) && (r.publicReading || OnlineRequest.paged(target)));
         } catch(JSONException invalid) { throw new Problem("书源搜索结果格式不兼容"); }
     }
 
+    // Keep selector bindings attached to this result only. Neither the source's
+    // preferences nor the WebDAV binding should inherit a previous search hit.
+    private static String selectedBook(JSONObject hit) throws JSONException {
+        return new JSONObject().put("bookUrl",hit.getString("bookUrl"))
+                .put("tocUrl",hit.optString("tocUrl"))
+                .put("fields",hit.optJSONObject("__bookFields")).toString();
+    }
+
     JSONObject info(JSONObject hit) throws IOException {
+        return fetchDetail(hit,null,false).info();
+    }
+
+    private Detail fetchDetail(JSONObject hit,Book existing,boolean combine) throws IOException {
         SourceRule r=match(hit);
         try {
-            String raw=r.json(), url=hit.getString("bookUrl");
+            String raw=r.readingJson(app), url=hit.getString("bookUrl");
             OnlineRequest response=OnlineRequest.get(app,new JSONObject(raw),r,url,"",1);
-            JSONObject parsed=parse(r,"info",raw,response);
-            JSONObject detail=new JSONObject();
+            JSONObject parsed=parse(r,"infoPage",raw,response,selectedBook(hit));
+            JSONObject detail=new JSONObject().put("__bookFields",parsed.optJSONObject("__bookFields"));
             identify(detail,r);
             for(String key:new String[]{"name","author","intro","lastChapter","kind","wordCount","updateTime"}) {
                 String value=field(parsed,key);
@@ -130,13 +167,24 @@ final class Online {
             }
             String primary=OnlineRequest.coverUrl(response.url,field(parsed,"coverUrl"));
             String search=OnlineRequest.coverUrl(url,field(hit,"coverUrl"));
+            String placeholder=OnlineRequest.coverUrl(response.url,field(parsed,"coverPlaceholder"));
+            if(!placeholder.isEmpty()) {
+                if(search.equals(placeholder)) search="";
+                if(!primary.isEmpty()) detail.put("coverPlaceholder",placeholder);
+            }
             detail.put("coverUrl",primary.isEmpty()?search:primary);
             if(!primary.isEmpty() && !search.isEmpty() && !primary.equals(search))
                 detail.put("coverFallback",search);
             String toc=link(response.url,field(parsed,"tocUrl"));
             detail.put("bookUrl",url).put("tocUrl",toc.isEmpty()?url:toc);
             rule(r.item.url);
-            return detail;
+            // Public metadata and the full catalogue can share a page. Reuse only
+            // this response, never a previous session or an ordinary scripted request.
+            if(combine && r.publicReading && url.equals(response.url) && url.equals(detail.getString("tocUrl"))) {
+                BitSet previews=new BitSet();
+                return new Detail(detail,toc(detail,response,previews),existing,previews);
+            }
+            return new Detail(detail,null,existing);
         } catch(JSONException invalid) { throw new Problem("无法读取图书详情"); }
     }
 
@@ -204,19 +252,25 @@ final class Online {
     }
 
     JSONArray toc(JSONObject info) throws IOException {
+        return toc(info,null,null);
+    }
+
+    private JSONArray toc(JSONObject info,OnlineRequest initial,BitSet previews) throws IOException {
         SourceRule r=match(info);
-        String raw=r.json();
+        String raw=r.readingJson(app);
         try {
             JSONObject spec=new JSONObject(raw);
             Set<String> seen=new HashSet<>();
             List<JSONObject> rows=new ArrayList<>();
+            String selected=selectedBook(info);
             Pages pages=new Pages(info.getString("tocUrl"),null);
             boolean reverse=false;
             String volume="";
             for(String url;!(url=pages.next()).isEmpty();) {
-                OnlineRequest response=OnlineRequest.get(app,spec,r,url,"",pages.count);
+                OnlineRequest response=initial!=null && pages.count==1 && r.publicReading && url.equals(initial.url)
+                        ?initial:OnlineRequest.get(app,spec,r,url,"",pages.count);
                 if(!pages.accept(url,response.url)) continue;
-                JSONObject parsed=parse(r,"toc",raw,response);
+                JSONObject parsed=parse(r,"tocPage",raw,response,selected);
                 JSONArray items=parsed.getJSONArray("items");
                 if(items.length()==0) throw new Problem("目录分页为空，已保留原目录");
                 if(pages.count==1) reverse=parsed.optBoolean("reverse");
@@ -236,7 +290,10 @@ final class Online {
             if(rows.isEmpty()) throw new Problem("未找到可读章节，请检查目录规则");
             if(reverse) Collections.reverse(rows);
             String previous="";
-            for(JSONObject row:rows) {
+            for(int i=0;i<rows.size();i++) {
+                JSONObject row=rows.get(i);
+                // Keep transient web availability out of edition hashes and cloud metadata.
+                if(Boolean.TRUE.equals(row.remove("webPreview")) && previews!=null) previews.set(i);
                 String group=row.optString("volume");
                 if(group.equals(previous)) row.remove("volume");
                 previous=group;
@@ -283,17 +340,21 @@ final class Online {
         return binding;
     }
 
-    record Detail(JSONObject info,JSONArray chapters,Book existing) {}
+    record Detail(JSONObject info,JSONArray chapters,Book existing,BitSet previews) {
+        Detail(JSONObject info,JSONArray chapters,Book existing) {
+            this(info,chapters,existing,new BitSet());
+        }
+    }
     Detail searchDetail(JSONObject hit,JSONObject previous,boolean repair) throws IOException {
         Book book=shelfBook(hit);
-        if(book==null) return new Detail(previous!=null?previous:info(hit),null,null);
+        if(book==null) return previous==null?fetchDetail(hit,null,true):new Detail(previous,null,null);
         OnlineBook saved=book.online;
         try {
             if(book.cloud) {
                 // A second device already supplied the catalogue address.
                 // Only the catalogue itself needs to come from the site.
                 JSONObject binding=cloudBinding(book,hit);
-                if(binding==null) return new Detail(previous!=null?previous:info(hit),null,book);
+                if(binding==null) return previous==null?fetchDetail(hit,book,true):new Detail(previous,null,book);
                 JSONObject detail=new JSONObject(hit.toString()).put("name",book.title)
                         .put("author",book.author).put("tocUrl",binding.getString("tocUrl"));
                 return new Detail(detail,null,book);
@@ -309,7 +370,8 @@ final class Online {
                     .put("author",book.author).put("tocUrl",saved.tocUrl);
             if(!book.intro.isEmpty()) detail.put("intro",book.intro);
             if(!saved.coverUrl.isEmpty()) detail.put("coverUrl",saved.coverUrl)
-                    .put("coverFallback",saved.coverFallback).put("coverVersion",saved.coverVersion);
+                    .put("coverFallback",saved.coverFallback).put("coverVersion",saved.coverVersion)
+                    .put("coverPlaceholder",saved.coverPlaceholder);
             return new Detail(detail,rows,book);
         } catch(JSONException invalid) { throw new Problem("在线书籍记录不完整"); }
     }
@@ -434,25 +496,34 @@ final class Online {
         book.requireCurrent(app);
         SourceRule r=rule(book.sourceUrl);
         if(!r.binding().equals(book.source)) throw new Problem("书源关联已变更，请重新打开书籍");
-        return r.reviewSpec();
+        return r.reviewSpec(app,true);
     }
 
     JSONObject chapter(OnlineBook book,String address) throws IOException {
         SourceRule r=rule(book.sourceUrl);
         if(!r.binding().equals(book.source)) throw new Problem("书源关联已变更，请重新搜索");
-        String raw=r.json();
+        String raw=r.readingJson(app);
         try {
             JSONObject spec=new JSONObject(raw);
             Pages pages=new Pages(address,book);
             int index=book.index(address);
-            String boundary=index<0?"":book.link((index+1)%book.titles().size());
+            // A continuation changes baseUrl only. Bind every part to the original catalogue entry.
+            String context=new JSONObject().put("bookUrl",book.bookUrl).put("tocUrl",book.tocUrl)
+                    .put("url",address).put("index",index).put("title",index<0?"":book.titles().get(index))
+                    .put("next",index<0?"":book.link((index+1)%book.titles().size())).toString();
             StringBuilder text=new StringBuilder();
             int bytes=0;
             OnlineArt art=new OnlineArt();
+            String webFont="";
             for(String next;!(next=pages.next()).isEmpty();) {
                 OnlineRequest response=OnlineRequest.get(app,spec,r,next,"",pages.count);
                 if(!pages.accept(next,response.url)) continue;
-                JSONObject parsed=parse(r,"content",raw,response,boundary);
+                JSONObject parsed=parse(r,"contentPage",raw,response,context);
+                String found=parsed.optString("webFontHash","");
+                if(!found.isEmpty()) {
+                    if(!webFont.isEmpty() && !webFont.equals(found)) throw new Problem("本章节使用多种网页字体");
+                    webFont=found;
+                }
                 String part=parsed.optString("text","");
                 if(part.trim().isEmpty() || part.indexOf(0)>=0) throw new Problem("没有读到正文，请检查书源或登录要求");
                 int length=part.getBytes(UTF_8).length;
@@ -465,7 +536,11 @@ final class Online {
             }
             rule(r.item.url);
             OnlineRequest.check();
-            return art.document(text.toString(),account,r);
+            JSONObject document=art.document(text.toString(),account,r);
+            OnlineFont.attach(app,spec,document,webFont);
+            JSONObject meta=document.getJSONObject("meta");
+            if(meta.has("webFontHash")) meta.put("accessChecked",true);
+            return document;
         } catch(JSONException invalid) { throw new Problem("正文规则格式不兼容"); }
     }
 }

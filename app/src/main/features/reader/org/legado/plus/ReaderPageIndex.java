@@ -690,6 +690,7 @@ final class ReaderPageIndex {
             Books.Book book=key.book;
             OnlineArt.Image[] paths=book.online==null?new OnlineArt.Image[0]:
                     OnlineArt.resolve(host,book.online,doc,false);
+            OnlineFont font=book.online==null?null:OnlineFont.prepare(host,doc,key.style);
             ArrayList<Part> parts=new ArrayList<>();
             int pages=0;
             for(int at=from;;) {
@@ -713,7 +714,7 @@ final class ReaderPageIndex {
                         columns.page(p,doc,at,titles.get(index),images,null,section,paths,!estimate):
                         new RichPage(p,doc,at,titles.get(index),key.width,key.height,inset,em,images,null,
                         section,paths,key.style);
-                int count=measure(view,from,until);
+                int count=measure(view,from,until,font);
                 Part part=new Part(view.slice.raw(0),view.slice.rawEnd(view.slice.text.length()),count);
                 parts.add(part);
                 if(view.vertical) columns.counted(part,view,from,until);
@@ -726,7 +727,7 @@ final class ReaderPageIndex {
             return new Chapter(parts,pages,estimate);
         }
 
-        private int measure(RichPage view,int from,int until) throws IOException {
+        private int measure(RichPage view,int from,int until,OnlineFont font) throws IOException {
             if(view.full) return 1;
             if(view.vertical && from<=view.slice.raw(0)
                     && (until<0 || until>=view.slice.rawEnd(view.slice.text.length()))) {
@@ -738,7 +739,13 @@ final class ReaderPageIndex {
             int width=view.vertical?room:Math.max(1,key.width-2*inset);
             String name=key.simplified?Lexicon.readerText(host,view.heading):view.heading;
             Layout h=name.isEmpty()?null:heading.layout(name,width,false);
-            Layout text=body.layout(view.displayedText(host,key.simplified),width,!view.vertical);
+            CharSequence display=view.displayedText(host,key.simplified);
+            if(font!=null) {
+                display=font.display(display);
+                if(font.restyled() && !view.vertical)
+                    ProseAlignment.spaceWebGlyphs((android.text.Spanned)display,body.paint,width,body.breaks,body.hyphens);
+            }
+            Layout text=body.layout(display,width,!view.vertical);
             return ReaderViewport.count(h,text,gap,view.vertical?Math.max(1,key.width-2*inset):room,view.slice,from,until);
         }
     }

@@ -11,13 +11,15 @@ import android.widget.TextView;
  * or book/sync metadata. Font sizes are sp; spacing and margins are dp. */
 record ReadingStyle(int font,int size,int weight,int line,int paragraph,
                     int margin,int top,int bottom,boolean indent,boolean skipBlank) {
+    // IDs 0..3 and 4+ already identify system and imported faces in saved themes.
+    static final int WENKAI=-1,SOURCE_HAN=-2;
     static final String[] FONTS={"系统默认","无衬线","衬线","等宽"};
     static final String[] PRESETS={"经典","紧凑","大字"};
     private static final String STORE="reader-typography";
     private static final String CURRENT="current";
 
     ReadingStyle {
-        if(font<0 || size<12 || size>42 || weight<0 || weight>6 ||
+        if(font<SOURCE_HAN || size<12 || size>42 || weight<0 || weight>6 ||
                 line<0 || line>24 || paragraph<0 || paragraph>36 || margin<4 || margin>52 ||
                 top<0 || top>60 || bottom<0 || bottom>60)
             throw new IllegalArgumentException("排版参数超出范围");
@@ -41,8 +43,8 @@ record ReadingStyle(int font,int size,int weight,int line,int paragraph,
         try { sp=c.getSharedPreferences("home",Context.MODE_PRIVATE).getInt("size",0); }
         catch(ClassCastException invalid) { sp=0; }
         if(sp>=16 && sp<=28)
-            return new ReadingStyle(0,sp,0,5+Math.round(.23f*sp),0,22,0,8,false,false);
-        return preset(0,0);
+            return new ReadingStyle(WENKAI,sp,0,5+Math.round(.23f*sp),0,22,0,8,false,false);
+        return preset(0,WENKAI);
     }
 
     static ReadingStyle slot(Context c,int index) {
@@ -65,7 +67,7 @@ record ReadingStyle(int font,int size,int weight,int line,int paragraph,
             if(v[6]<0 || v[6]>60 || v[7]<0 || v[7]>60) return null;
             if(!"3".equals(parts[0])) v[6]=Math.max(0,v[6]-HEADER);
             if("1".equals(parts[0])) v[7]=Math.max(0,v[7]-FOOTER);
-            if(v[0]>=FONTS.length && !LocalFonts.available(c,v[0])) v[0]=0;
+            if(v[0]>=FONTS.length && !LocalFonts.available(c,v[0])) v[0]=WENKAI;
             if(v[8]<0 || v[8]>1 || v[9]<0 || v[9]>1) return null;
             return new ReadingStyle(v[0],v[1],v[2],v[3],v[4],v[5],v[6],v[7],v[8]==1,v[9]==1);
         } catch(ClassCastException | IllegalArgumentException bad) { return null; }
@@ -85,12 +87,16 @@ record ReadingStyle(int font,int size,int weight,int line,int paragraph,
 
     Typeface face() { return face(null); }
     Typeface face(Context c) {
-        Typeface base=font>=FONTS.length && c!=null?LocalFonts.face(c,font):switch(font) {
+        Typeface base=c!=null && (font<0 || font>=FONTS.length)?LocalFonts.face(c,font):switch(font) {
             case 1 -> Typeface.SANS_SERIF;
             case 2 -> Typeface.SERIF;
             case 3 -> Typeface.MONOSPACE;
             default -> Typeface.DEFAULT;
         };
+        return weighted(base);
+    }
+
+    Typeface weighted(Typeface base) {
         if(weight==0) return base;
         return Build.VERSION.SDK_INT>=28?Typeface.create(base,400+weight*80,false):
                 Typeface.create(base,weight>=2?Typeface.BOLD:Typeface.NORMAL);

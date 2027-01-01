@@ -84,7 +84,7 @@ final class CloudShelf {
         books.sort(Comparator.comparingInt(b->rank.getOrDefault(b.groupIdentity==null?b.id:b.groupIdentity,Integer.MAX_VALUE)));
         return books;
     }
-    static void membership(Context c,Book b,boolean hidden) {
+    static void membership(Context c,Book b,boolean hidden) throws java.io.IOException {
         if(!b.kindle && !b.cloud) return;
         String account=DavAccount.get(c).id;
         if(account.isEmpty()) return;
@@ -92,7 +92,14 @@ final class CloudShelf {
         String key=id(b.id);
         synchronized(p) {
             if(p.getBoolean("hidden:"+key,false)==hidden) return;
-            p.edit().putLong("edit:"+key,p.getLong("edit:"+key,0)+1).putBoolean("hidden:"+key,hidden).apply();
+            long revision=p.getLong("edit:"+key,0);
+            if(revision>=Long.MAX_VALUE-1) throw new java.io.IOException("书架同步版本号已达上限");
+            SharedPreferences.Editor change=p.edit().putLong("edit:"+key,revision+1).putBoolean("hidden:"+key,hidden);
+            // Imports run on a worker. Commit the explicit restore before
+            // reporting success, even if the following sync has no network.
+            // Otherwise a cold start can hide an already persisted book again.
+            if(hidden) change.apply();
+            else if(!change.commit()) throw new java.io.IOException("无法保存重新加入书架的记录");
         }
         if(hidden && b.online!=null) OfflineQueue.get(c).remove(b.id);
     }
@@ -587,7 +594,7 @@ final class CloudShelf {
     void publish() throws Exception {
         synchronized(PUBLISH_LOCK) { publishOriginals(); }
     }
-    private static final Object PUBLISH_LOCK=new Object();
+    static final Object PUBLISH_LOCK=new Object();
     private void publishOriginals() throws Exception {
         if(account.auto && account.library) for(String id:local.keySet()) {
             DavAccount current=DavAccount.get(context);

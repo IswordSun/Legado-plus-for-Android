@@ -6,6 +6,7 @@ import android.content.SharedPreferences;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.format.DateFormat;
+import java.util.Set;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.json.*;
@@ -130,7 +131,8 @@ final class Sync {
     static void request(Context context) {
         Context c=context.getApplicationContext();
         DavAccount a=DavAccount.get(c);
-        if(a.id.isEmpty() || !a.auto || !a.hasContent() || a.httpBlocked() ||
+        if(a.id.isEmpty() || !a.auto || a.httpBlocked() ||
+                (!a.hasContent() && !new BookDeletion(c,a.id).hasPending()) ||
                 !queued.compareAndSet(false,true)) return;
         IO.execute(()->{
             queued.set(false);
@@ -204,6 +206,28 @@ final class Sync {
             }
         });
     }
+    static void deleteBook(Context c,String account,Book book,Set<String> urls,Done done) {
+        Context app=c.getApplicationContext();
+        IO.execute(()->{
+            boolean cloud=!account.isEmpty() && (book.kindle || book.cloud);
+            boolean local=false;
+            try {
+                BookDeletion erase=new BookDeletion(app,account);
+                synchronized(CloudShelf.PUBLISH_LOCK) {
+                    erase.confirm(book,urls);
+                    local=true;
+                    if(cloud) erase.sync(new Dav(DavAccount.get(app)));
+                }
+                main.post(()->done.complete(null,cloud?"已从本机和云端删除":"已从本机删除",true));
+            } catch(Exception e) {
+                diagnostic("delete book",e);
+                String status=local?"本机已删除，云端清理待重试 · "+failure(e):failure(e);
+                if(local && account.equals(DavAccount.get(app).id))
+                    DavAccount.prefs(app).edit().putString("status",status).apply();
+                main.post(()->done.complete(null,status,false));
+            }
+        });
+    }
     static void now(Context c,Done done) {
         Context app=c.getApplicationContext();
         IO.execute(()->run(app,done));
@@ -251,7 +275,8 @@ final class Sync {
     private static void run(Context c,Done done) {
         CompletableFuture<String> covers=CompletableFuture.completedFuture("");
         DavAccount account=DavAccount.get(c);
-        if(!account.id.isEmpty() && !account.hasContent()) {
+        BookDeletion deletions=new BookDeletion(c,account.id);
+        if(!account.id.isEmpty() && !account.hasContent() && !deletions.hasPending()) {
             String saved="设置已保存，当前未选择同步内容";
             if(done!=null) {
                 DavAccount.prefs(c).edit().putString("status",saved).apply();
@@ -266,6 +291,9 @@ final class Sync {
             if(account.id.isEmpty()) throw new Dav.Problem("请先设置 WebDAV");
             Dav dav=new Dav(account);
 
+            // Apply permanent deletions before snapshotting any shelf or marks.
+            if(account.library || account.annotations || deletions.hasPending())
+                deletions.sync(dav);
             CloudShelf shelf=new CloudShelf(c,account,dav);
             // Statistics have their own ETag and do not depend on the library,
             // annotations or an original file transfer succeeding.

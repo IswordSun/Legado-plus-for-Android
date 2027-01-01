@@ -259,6 +259,12 @@ final class DavReplay {
                         break;
                     case "search": job.put("result",online.search(job.getString("url"),job.getString("keyword"),job.optInt("page",1))); break;
                     case "info": job.put("result",online.info(job.getJSONObject("hit"))); break;
+                    case "searchDetail": {
+                        Online.Detail d=online.searchDetail(job.getJSONObject("hit"),null,false);
+                        job.put("result",new JSONObject().put("info",d.info()).put("chapters",d.chapters())
+                                .put("previewCount",d.previews().cardinality()).put("firstPreview",d.previews().nextSetBit(0)));
+                        break;
+                    }
                     case "toc": job.put("result",online.toc(job.getJSONObject("info"))); break;
                     case "add":
                         Book added=online.add(job.getJSONObject("info"),job.getJSONArray("chapters"));
@@ -440,8 +446,11 @@ final class DavReplay {
                     }
                     case "read":
                         int i=job.getInt("chapter");
-                        job.put("result",new JSONObject().put("text",store.read(b,i))
-                                .put("title",store.chapters(b).get(i)).put("url",b.address(i)));
+                        JSONObject read=new JSONObject().put("text",store.read(b,i))
+                                .put("title",store.chapters(b).get(i)).put("url",b.address(i));
+                        if(job.optBoolean("verifyWebFont"))
+                            read.put("glyphs",WebFontChecks.check(c,store.cachedPage(b,i)));
+                        job.put("result",read);
                         break;
                     default: throw new Exception("online action");
                 }

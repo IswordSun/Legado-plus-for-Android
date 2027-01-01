@@ -47,7 +47,7 @@ final class OnlineSearch {
     private static final LoginSlot<Waiting> waiting=new LoginSlot<>(LOGIN_KEY);
     private Retry retry;
     record Draft(String account,String key,String query) {}
-    private record Choices(List<Item> rows,String key) {}
+    private record Choices(List<Item> rows,List<Item> combined,String key,Map<String,Integer> reviews) {}
     private enum Action { ADD, READ, DOWNLOAD }
     private interface Job<T> { T run() throws IOException; }
 
@@ -59,7 +59,8 @@ final class OnlineSearch {
         OnlineSearch view;
         int generation;
         final List<Future<?>> tasks=new ArrayList<>();
-        List<Item> sources;
+        List<Item> sources,combined;
+        Map<String,Integer> reviews=Collections.emptyMap();
         Item scope;
         String scopeKey;
         boolean needsChoice;
@@ -74,6 +75,7 @@ final class OnlineSearch {
         int remaining;
         JSONObject selected,info;
         JSONArray chapters;
+        BitSet previews=new BitSet();
         boolean expanded,adding,loadingIntro;
         Books.Book existing,open;
         Set<String> shelf=new HashSet<>();
@@ -116,9 +118,15 @@ final class OnlineSearch {
             error="";
             draw();
             String key=scopeKey;
-            run(SearchScope.IO,()->new Choices(new Online(app).enabled(),
-                    key==null?SearchScope.read(app,account):key),choices->{
+            run(SearchScope.IO,()->{
+                Online online=new Online(app);
+                List<Item> rows=online.enabled();
+                return new Choices(rows,online.combinedSearch(rows),
+                        key==null?SearchScope.read(app,account):key,online.reviewLabels());
+            },choices->{
                 sources=choices.rows();
+                combined=choices.combined();
+                reviews=choices.reviews();
                 scopeKey=choices.key();
                 scope=null;
                 for(Item item:sources) if(item.version.equals(scopeKey)) {
@@ -166,8 +174,10 @@ final class OnlineSearch {
             if(needsChoice || !current()) return;
             clear();
             term=query=text;
-            if(scope==null) for(Item item:sources) pending.put(item,1);
-            else pending.put(scope,1);
+            if(scope==null) {
+                for(Item item:combined) pending.put(item,1);
+            } else pending.put(scope,1);
+            if(pending.isEmpty()) { draw(); return; }
             more(false);
         }
         void more(boolean retry) { more(retry,null); }
@@ -240,6 +250,7 @@ final class OnlineSearch {
                 existing=detail.existing();
                 info=detail.info();
                 chapters=detail.chapters();
+                previews=detail.previews();
                 draw();
                 if(chapters==null) {
                     JSONObject book=info;
@@ -423,6 +434,7 @@ final class OnlineSearch {
         state.error="";
         state.selected=state.info=null;
         state.chapters=null;
+        state.previews.clear();
         state.existing=null;
         state.detailLogin=null;
         render();
@@ -481,7 +493,7 @@ final class OnlineSearch {
         screen.addView(busy,FULL,p.dp(3));
         if(state.choosing!=null) {
             top("选择书源","返回在线搜书");
-            new SearchSourcePicker(p,state.account,state.sources,state.scopeKey,
+            new SearchSourcePicker(p,state.account,state.sources,state.scopeKey,state.reviews,
                     state.choosing,this::selectSource).show(screen,pad);
         }
         else if(state.selected==null) search();
@@ -615,7 +627,17 @@ final class OnlineSearch {
                     col.addView(p.line(byline,14,SUB,false));
                 }
                 p.gap(col,5);
-                col.addView(p.line(join(hit,"sourceName","lastChapter"),13,GREEN,false));
+                int flags=state.reviews.getOrDefault(hit.optString("sourceUrl"),0);
+                TextView from=p.line(join(hit,"sourceName","lastChapter"),13,GREEN,false);
+                if(flags==0) col.addView(from);
+                else {
+                    LinearLayout meta=p.row();
+                    SourceReviews.Badges badges=new SourceReviews.Badges(p);
+                    badges.bind(flags);
+                    meta.addView(badges);
+                    p.add(meta,from,0,AUTO,1);
+                    col.addView(meta);
+                }
                 p.add(body,col,0,AUTO,1);
                 body.addView(new Glyph(p,"next",SUB,15),p.dp(20),p.dp(40));
                 item.addView(body);
@@ -659,6 +681,12 @@ final class OnlineSearch {
             return;
         }
         hide();
+        Item target=state.scope;
+        if(target==null && state.sources.size()==1) target=state.sources.get(0);
+        if(target!=null && target.web!=null) {
+            WebSourceActivity.open(p,state.account,target,keyword,false);
+            return;
+        }
         state.search(keyword);
     }
     private void choose() {
@@ -682,6 +710,9 @@ final class OnlineSearch {
 
     private void updateResults() {
         int count=state.hits.size();
+        List<Item> web=new ArrayList<>();
+        if(state.scope==null && !state.needsChoice)
+            for(Item item:state.sources) if(item.web!=null) web.add(item);
         boolean searching=state.remaining>0;
         stop.setVisibility(searching?View.VISIBLE:View.GONE);
         busy.setVisibility(searching?View.VISIBLE:View.INVISIBLE);
@@ -695,12 +726,21 @@ final class OnlineSearch {
         } else if(state.term.isEmpty()) {
             feedback.addView(p.label("输入书名或作者，搜索已启用的书源。",15,INK,true));
             p.gap(feedback,8);
-            String note=state.scope==null?"搜索时会把关键词发送给所选书源。可点「全部书源」改用单个书源。":"关键词只发给这个书源。下次搜书会保留此选择。";
+            String note=state.scope!=null && state.scope.web!=null || web.size()==1 && state.sources.size()==1 ?
+                    "搜索将在此书源的网站中打开。":!web.isEmpty() ?
+                    "网页书源需单独打开。可在搜索结果中点选，或切换到单个书源。":state.scope==null?"搜索时会把关键词发送给所选书源。可点「全部书源」改用单个书源。":"关键词只发给这个书源。下次搜书会保留此选择。";
             if(state.scope==null && state.sources.size()>BATCH) note+="每次最多搜索 "+BATCH+" 个书源。";
             feedback.addView(p.label(note,14,SUB,false));
         } else if(!searching) {
             if(!state.error.isEmpty()) feedback.addView(p.label(state.error,14,SUB,false));
-            if(count==0 && state.error.isEmpty() && state.failed.isEmpty() && state.pending.isEmpty()) {
+            if(!web.isEmpty()) {
+                for(Item item:web.subList(0,Math.min(web.size(),BATCH))) {
+                    feedback.addView(link("在「"+item.name+"」中搜索",()->
+                            WebSourceActivity.open(p,state.account,item,state.term,false)),FULL,AUTO);
+                }
+                if(web.size()>BATCH) feedback.addView(link("选择其他书源",this::choose),FULL,AUTO);
+            }
+            if(web.isEmpty() && count==0 && state.error.isEmpty() && state.failed.isEmpty() && state.pending.isEmpty()) {
                 feedback.addView(p.label("没有找到相关书籍",18,INK,true));
                 p.gap(feedback,8);
                 feedback.addView(p.label("试试更短的关键词，或切换书源。",14,SUB,false));
@@ -840,7 +880,7 @@ final class OnlineSearch {
                     labels.addView(limited("",13,GREEN,2,true));
                     labels.addView(limited("",15,INK,2,false));
                     p.add(line,labels,0,AUTO,1);
-                    line.addView(p.line("付费",12,SUB,false));
+                    line.addView(p.line("",12,SUB,false));
                 } else line=(LinearLayout)recycled;
                 JSONObject chapter=getItem(pos);
                 LinearLayout labels=(LinearLayout)line.getChildAt(0);
@@ -848,7 +888,10 @@ final class OnlineSearch {
                 group.setText(chapter.optString("volume"));
                 group.setVisibility(group.length()==0?View.GONE:View.VISIBLE);
                 ((TextView)labels.getChildAt(1)).setText(chapter.optString("name"));
-                line.getChildAt(1).setVisibility(chapter.optBoolean("isVip") || chapter.optBoolean("isPay")?
+                TextView badge=(TextView)line.getChildAt(1);
+                boolean preview=state.previews.get(pos);
+                badge.setText(preview?"试读":"付费");
+                badge.setVisibility(preview || chapter.optBoolean("isVip") || chapter.optBoolean("isPay")?
                         View.VISIBLE:View.GONE);
                 return line;
             }

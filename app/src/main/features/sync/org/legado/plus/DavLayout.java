@@ -95,14 +95,21 @@ final class DavLayout {
             }
             if(!writing) { CloudShelf.records(all); return all; }
             Parts before=parts(all);
+            int previousCount=all.getJSONObject("books").length();
             boolean changed=merge.apply(all);
+            boolean removing=all.getJSONObject("books").length()<previousCount;
             if(!changed && old==null && (catalog==null || progress!=null)) return all;
             Parts after=parts(all);
             byte[] meta=after.library().getBytes(UTF_8), pos=after.progress().getBytes(UTF_8);
             if(Math.max(meta.length,pos.length)>Dav.LIMIT) throw new Dav.Problem("书架或进度超过 4 MiB，已保留原文件");
+            // Deletion is a separate pass. Remove anchors first so interruption
+            // leaves an empty book, never a progress row without a binding.
+            boolean writeProgress=progress==null || !after.progress().equals(before.progress());
+            if(removing && writeProgress &&
+                    !dav.put(PROGRESS,progress==null?null:progress.tag,new Dav.Body(pos),null)) continue;
             if((catalog==null || !after.library().equals(before.library())) &&
                     !dav.put(LIBRARY,catalog==null?null:catalog.tag,new Dav.Body(meta),null)) continue;
-            if((progress==null || !after.progress().equals(before.progress())) &&
+            if(!removing && writeProgress &&
                     !dav.put(PROGRESS,progress==null?null:progress.tag,new Dav.Body(pos),null)) continue;
             return all;
         }
